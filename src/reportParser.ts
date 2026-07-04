@@ -18,6 +18,8 @@ const TEST_PASS_PATTERNS = [
   /npm\s+test\s+passed/i,
   /test[s]?\s+green/i,
   /test[s]?\s+succeeded/i,
+  /test[s]?\s+successfully/i,
+  /test[s]?\s+completed\s+successfully/i,
 ];
 
 const TEST_FAIL_PATTERNS = [
@@ -32,6 +34,8 @@ const BUILD_PASS_PATTERNS = [
   /build\s+complete/i,
   /npm\s+run\s+build\s+passed/i,
   /build\s+green/i,
+  /build\s+successfully/i,
+  /build\s+completed\s+successfully/i,
 ];
 
 const BUILD_FAIL_PATTERNS = [
@@ -46,6 +50,7 @@ const TYPECHECK_PASS_PATTERNS = [
   /type[-\s]?check\s+pass/i,
   /no\s+type\s+errors/i,
   /type[s]?\s+clean/i,
+  /typecheck\s+successfully/i,
 ];
 
 const TYPECHECK_FAIL_PATTERNS = [
@@ -58,9 +63,11 @@ const SCOPE_PATTERNS = [
   /scope:\s*(.+)/i,
   /expected\s+scope:\s*(.+)/i,
   /changes\s+are\s+within\s+scope\s+of\s*(.+)/i,
-  /implement(ed|ing)\s*(.+)/i,
-  /added\s*(.+)/i,
-  /modified\s*(.+)/i,
+  /implement(?:ed|ing)\s*(?:the\s+)?(.+?)(?:\s*$|\s*\n)/i,
+  /added\s*(?:the\s+)?(.+?)(?:\s*$|\s*\n)/i,
+  /modified\s*(?:the\s+)?(.+?)(?:\s*$|\s*\n)/i,
+  /feature:\s*(.+)/i,
+  /what\s+was\s+done:\s*(.+)/i,
 ];
 
 function extractClaims(text: string): ReportClaim[] {
@@ -111,7 +118,7 @@ function extractClaims(text: string): ReportClaim[] {
 function isReportVague(text: string, claims: ReportClaim[]): boolean {
   const hasSpecificClaims = claims.some((c) => c.confidence === 'high');
   const wordCount = text.split(/\s+/).length;
-  const hasFileList = /\.[a-z]{2,4}/.test(text);
+  const hasFileList = /\.[a-z]{2,4}\b/.test(text);
   const hasCommandOutput = /(exitCode|stdout|stderr|PASS|FAIL)/i.test(text);
 
   if (!hasSpecificClaims && wordCount < 30) return true;
@@ -141,8 +148,11 @@ export function parseReport(text: string): ParsedReport {
     const match = text.match(pattern);
     if (match) {
       mentionsScope = true;
-      scopeDescription = match[1]?.trim() || match[2]?.trim();
-      break;
+      const captured = (match[1] ?? match[2])?.trim();
+      if (captured && captured.length > 1) {
+        scopeDescription = captured;
+        break;
+      }
     }
   }
 

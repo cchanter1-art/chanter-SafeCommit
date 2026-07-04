@@ -1,4 +1,13 @@
-import type { CommitPacket, ReviewResult, Verdict, CheckResult, RiskFinding } from './types.js';
+import type {
+  CommitPacket,
+  ReviewResult,
+  Verdict,
+  CheckResult,
+  RiskFinding,
+  ValidationSection,
+  ScopeInfo,
+  CommitReadinessSummary,
+} from './types.js';
 
 export function buildCommitPacket(
   repoPath: string,
@@ -7,10 +16,17 @@ export function buildCommitPacket(
   risks: RiskFinding[],
   missingEvidence: string[],
   reportConsistency: 'AGREE' | 'DISAGREE' | 'UNCERTAIN',
-  changedFiles: string[]
+  changedFiles: string[],
+  validation: ValidationSection,
+  scope: ScopeInfo
 ): CommitPacket {
   const timestamp = new Date().toISOString();
   const suggestedCommitMessage = generateCommitMessage(verdict, checks, changedFiles);
+
+  const commitReadinessSummary = buildCommitReadinessSummary(
+    repoPath, verdict, checks, risks, missingEvidence,
+    reportConsistency, changedFiles, scope
+  );
 
   return {
     repoPath,
@@ -24,7 +40,106 @@ export function buildCommitPacket(
     reportConsistency,
     humanInspectionRequired: true,
     commitRecommendation: verdict === 'SAFE_TO_COMMIT' ? 'YES' : 'NO',
+    validation,
+    scope,
+    commitReadinessSummary,
   };
+}
+
+function buildCommitReadinessSummary(
+  repoPath: string,
+  verdict: Verdict,
+  checks: CheckResult[],
+  risks: RiskFinding[],
+  missingEvidence: string[],
+  reportConsistency: 'AGREE' | 'DISAGREE' | 'UNCERTAIN',
+  changedFiles: string[],
+  scope: ScopeInfo
+): CommitReadinessSummary {
+  const checksPassed = checks.filter((c) => c.status === 'PASS').length;
+  const checksFailed = checks.filter((c) => c.status === 'FAIL' || c.status === 'ERROR').length;
+  const checksRun = checks.map((c) => c.command);
+  const keyChangedFiles = changedFiles.slice(0, 10);
+
+  const riskSeverity = (() => {
+    const sev = risks.filter((r) => r.severity === 'severe').length;
+    const mod = risks.filter((r) => r.severity === 'moderate').length;
+    if (sev > 0) return `${sev} severe`;
+    if (mod > 0) return `${mod} moderate`;
+    if (risks.length > 0) return 'info only';
+    return 'none';
+  })();
+
+  const fields = {
+    verdict,
+    repoPath,
+    scope: scope.message,
+    checksRun,
+    checksPassed,
+    checksFailed,
+    changedFileCount: changedFiles.length,
+    keyChangedFiles,
+    risksFound: risks.length,
+    riskSeverity,
+    missingEvidence,
+    humanInspectionRequired: true,
+    commitRecommendation: verdict === 'SAFE_TO_COMMIT' ? ('YES' as const) : ('NO' as const),
+    reportConsistency,
+  };
+
+  // Build copy-paste text block
+  const lines: string[] = [];
+  const sep = '-'.repeat(60);
+
+  lines.push(sep);
+  lines.push('CHANTER SafeCommit Lite — COMMIT READINESS SUMMARY');
+  lines.push(sep);
+  lines.push('');
+  lines.push(`FINAL VERDICT:        ${verdict}`);
+  lines.push(`REPO:                 ${repoPath}`);
+  lines.push(`SCOPE:                ${scope.message}`);
+  lines.push(`REPORT CONSISTENCY:   ${reportConsistency}`);
+  lines.push('');
+  lines.push('--- VALIDATION ---');
+  lines.push(`Checks run:           ${checksRun.join(', ')}`);
+  lines.push(`Checks passed:        ${checksPassed} / ${checksPassed + checksFailed}`);
+  lines.push(`Checks failed:        ${checksFailed}`);
+  if (changedFiles.length > 0) {
+    lines.push(`Changed files:        ${changedFiles.length}`);
+    for (const f of keyChangedFiles) {
+      lines.push(`  - ${f}`);
+    }
+  } else {
+    lines.push(`Changed files:        0 (none detected)`);
+  }
+  lines.push('');
+  lines.push('--- RISKS ---');
+  if (risks.length === 0) {
+    lines.push('No risks detected.');
+  } else {
+    lines.push(`Risks found:          ${risks.length} (${riskSeverity})`);
+    for (const r of risks) {
+      lines.push(`  [${r.severity.toUpperCase()}] ${r.category}: ${r.message}`);
+      lines.push(`    Evidence: "${r.evidence}"`);
+    }
+  }
+  lines.push('');
+  lines.push('--- MISSING EVIDENCE ---');
+  if (missingEvidence.length === 0) {
+    lines.push('None — all expected evidence is present.');
+  } else {
+    for (const me of missingEvidence) {
+      lines.push(`  - ${me}`);
+    }
+  }
+  lines.push('');
+  lines.push('--- DECISION ---');
+  lines.push(`Human inspection required: YES`);
+  lines.push(`Commit recommendation:     ${verdict === 'SAFE_TO_COMMIT' ? 'YES' : 'NO'}`);
+  lines.push('');
+  lines.push(sep);
+
+  return { text: lines.join('\n'), fields };
 }
 
 function generateCommitMessage(verdict: Verdict, _checks: CheckResult[], changedFiles: string[]): string | undefined {
@@ -95,5 +210,8 @@ export function buildReviewResult(
     recommendedNextAction,
     suggestedCommitMessage: commitPacket.suggestedCommitMessage,
     commitPacket,
+    validation: commitPacket.validation,
+    scope: commitPacket.scope,
+    commitReadinessSummary: commitPacket.commitReadinessSummary,
   };
 }

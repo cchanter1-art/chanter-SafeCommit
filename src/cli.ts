@@ -3,7 +3,7 @@ import { review } from './index.js';
 
 function printUsage(): void {
   console.log(`
-CHANTER SafeCommit Lite v0.1
+CHANTER SafeCommit Lite v0.2
 
 Usage:
   safecommit review --repo "<path-to-target-repo>" --report "<path-to-agent-report.txt>" [--scope "<expected-scope>"] [--json] [--output "<path>"]
@@ -19,10 +19,10 @@ Options:
   --help         Show this help message
 
 Verdicts:
-  BLOCKED         Do not commit — fix issues first
-  NEEDS_REVIEW    Missing information or unclear — manual review required
+  BLOCKED         Do not commit \u2014 fix issues first
+  NEEDS_REVIEW    Missing information or unclear \u2014 manual review required
   SAFE_TO_REVIEW  All checks pass but human inspection still recommended
-  SAFE_TO_COMMIT  All checks pass and consistent — human should still inspect
+  SAFE_TO_COMMIT  All checks pass and consistent \u2014 human should still inspect
 `);
 }
 
@@ -75,110 +75,130 @@ function parseArgs(args: string[]): {
 }
 
 function printTerminalReport(result: Awaited<ReturnType<typeof review>>): void {
-  const { projectPath, timestamp, verdict, checks, reportConsistency, changedFiles, risks, missingEvidence, recommendedNextAction, suggestedCommitMessage } = result;
+  const { projectPath, timestamp, verdict, checks, reportConsistency, changedFiles, risks, recommendedNextAction, suggestedCommitMessage, validation, scope } = result;
 
   const boxWidth = 70;
-  const line = '─'.repeat(boxWidth);
   const bold = (s: string) => `\x1b[1m${s}\x1b[0m`;
   const red = (s: string) => `\x1b[31m${s}\x1b[0m`;
   const green = (s: string) => `\x1b[32m${s}\x1b[0m`;
   const yellow = (s: string) => `\x1b[33m${s}\x1b[0m`;
   const cyan = (s: string) => `\x1b[36m${s}\x1b[0m`;
+  const dim = (s: string) => `\x1b[2m${s}\x1b[0m`;
 
   const verdictColor = verdict === 'BLOCKED' ? red : verdict === 'SAFE_TO_COMMIT' ? green : verdict === 'NEEDS_REVIEW' ? yellow : cyan;
 
-  console.log(`
-${bold('┌' + line + '┐')}
-${bold('│')}  CHANTER SafeCommit Lite v0.1${' '.repeat(boxWidth - 31)}${bold('│')}
-${bold('├' + line + '┤')}
-${bold('│')}  Repo:    ${projectPath}${' '.repeat(Math.max(0, boxWidth - 10 - projectPath.length))}${bold('│')}
-${bold('│')}  Time:    ${timestamp}${' '.repeat(Math.max(0, boxWidth - 10 - timestamp.length))}${bold('│')}
-${bold('│')}  Verdict: ${verdictColor(verdict)}${' '.repeat(Math.max(0, boxWidth - 10 - verdict.length))}${bold('│')}
-${bold('└' + line + '┘')}
-`);
+  // -- HEADER --
+  console.log(`\n${bold('\u250C' + '\u2500'.repeat(boxWidth) + '\u2510')}`);
+  console.log(`${bold('\u2502')}  CHANTER SafeCommit Lite v0.2${' '.repeat(boxWidth - 31)}${bold('\u2502')}`);
+  console.log(`${bold('\u251C' + '\u2500'.repeat(boxWidth) + '\u2524')}`);
+  console.log(`${bold('\u2502')}  Repo:    ${projectPath}${' '.repeat(Math.max(0, boxWidth - 12 - projectPath.length))}${bold('\u2502')}`);
+  console.log(`${bold('\u2502')}  Time:    ${timestamp}${' '.repeat(Math.max(0, boxWidth - 12 - timestamp.length))}${bold('\u2502')}`);
+  console.log(`${bold('\u2502')}  Verdict: ${verdictColor(verdict)}${' '.repeat(Math.max(0, boxWidth - 12 - verdict.length))}${bold('\u2502')}`);
+  console.log(`${bold('\u2514' + '\u2500'.repeat(boxWidth) + '\u2518')}\n`);
 
-  console.log(bold('COMMAND RESULTS TABLE'));
-  console.log('─'.repeat(60));
+  // -- 1. VERDICT --
+  console.log(bold('1. VERDICT'));
+  console.log(dim('\u2500'.repeat(60)));
+  console.log(`  Verdict:           ${verdictColor(verdict)}`);
+  console.log(`  Report consistency: ${reportConsistency === 'AGREE' ? green(reportConsistency) : reportConsistency === 'DISAGREE' ? red(reportConsistency) : yellow(reportConsistency)}`);
+  console.log('');
+
+  // -- 2. SCOPE --
+  console.log(bold('2. SCOPE'));
+  console.log(dim('\u2500'.repeat(60)));
+  console.log(`  ${scope.message}`);
+  if (scope.expected) console.log(`  Expected: "${scope.expected}"`);
+  if (scope.reported) console.log(`  Reported: "${scope.reported}"`);
+  console.log(`  Match: ${scope.match ? green('YES') : red('NO')}`);
+  console.log('');
+
+  // -- 3. CHANGED FILES SUMMARY --
+  console.log(bold('3. CHANGED FILES SUMMARY'));
+  console.log(dim('\u2500'.repeat(60)));
+  if (changedFiles.length === 0) {
+    console.log(`  ${yellow('No changed files detected')}`);
+  } else {
+    console.log(`  ${changedFiles.length} file(s) changed:`);
+    for (const f of changedFiles) {
+      console.log(`    \u2022 ${f}`);
+    }
+  }
+  console.log('');
+
+  // -- 4. VALIDATION DETECTED / MISSING --
+  console.log(bold('4. VALIDATION � DETECTED vs MISSING'));
+  console.log(dim('\u2500'.repeat(60)));
+
+  const passedCount = validation.passed.length;
+  const failedCount = validation.failed.length;
+  const missingCount = validation.missing.length;
+  const total = validation.detected.length;
+
+  console.log(`  Detected:  ${total} check(s) configured`);
+  console.log(`  Passed:    ${green(String(passedCount))}/${total}`);
+  console.log(`  Failed:    ${failedCount > 0 ? red(String(failedCount)) : '0'}/${total}`);
+  console.log(`  Missing:   ${missingCount > 0 ? yellow(String(missingCount)) : '0'}/${total}`);
+  console.log('');
+
+  // Command results table
+  const maxCmdLen = Math.max(...validation.detected.map((c) => c.length), 10);
   for (const check of checks) {
     const statusColor = check.status === 'PASS' ? green : check.status === 'FAIL' ? red : check.status === 'MISSING' ? yellow : red;
-    console.log(`${check.command.padEnd(30)} ${statusColor(check.status.padEnd(8))} ${check.success ? green('OK') : red('FAIL')}`);
-    // Print error details inline for failed/errored commands
+    const statusIcon = check.status === 'PASS' ? '\u2713' : check.status === 'FAIL' ? '\u2717' : '\u003F';
+    console.log(`  ${check.command.padEnd(maxCmdLen + 2)} ${statusColor(statusIcon + ' ' + check.status.padEnd(7))}`);
     if (!check.success && check.details) {
       const errPart = check.details.match(/error=([^;]+)/);
       const stderrPart = check.details.match(/stderr=([^;]+)/);
       if (errPart) {
-        console.log(`  ${red('spawn error:')} ${errPart[1].trim()}`);
+        console.log(`    ${red('\u2192 spawn error:')} ${errPart[1].trim()}`);
       }
-      if (stderrPart) {
+      if (stderrPart && !errPart) {
         const errText = stderrPart[1].trim();
-        if (errText && !errPart) {
-          console.log(`  ${red('stderr:')} ${errText}`);
+        if (errText) {
+          console.log(`    ${red('\u2192 stderr:')} ${errText}`);
         }
       }
     }
   }
   console.log('');
 
-  console.log(bold('REPORT VS TERMINAL CONSISTENCY'));
-  console.log('─'.repeat(60));
-  const consistencyColor = reportConsistency === 'AGREE' ? green : reportConsistency === 'DISAGREE' ? red : yellow;
-  console.log(`Consistency: ${consistencyColor(reportConsistency)}`);
-  console.log('');
-
-  console.log(bold('CHANGED FILES SUMMARY'));
-  console.log('─'.repeat(60));
-  if (changedFiles.length === 0) {
-    console.log(yellow('No changed files detected'));
-  } else {
-    for (const f of changedFiles) {
-      console.log(`  • ${f}`);
-    }
-  }
-  console.log('');
-
-  console.log(bold('RISK FINDINGS'));
-  console.log('─'.repeat(60));
+  // -- 5. RISK FINDINGS --
+  console.log(bold('5. RISK FINDINGS'));
+  console.log(dim('\u2500'.repeat(60)));
   if (risks.length === 0) {
-    console.log(green('No risks detected'));
+    console.log(`  ${green('No risks detected')}`);
   } else {
+    const severeCount = risks.filter((r) => r.severity === 'severe').length;
+    const moderateCount = risks.filter((r) => r.severity === 'moderate').length;
+    console.log(`  Total: ${risks.length} (${red(String(severeCount) + ' severe')}, ${yellow(String(moderateCount) + ' moderate')})`);
+    console.log('');
     for (const risk of risks) {
       const sevColor = risk.severity === 'severe' ? red : risk.severity === 'moderate' ? yellow : cyan;
-      console.log(`  [${sevColor(risk.severity.toUpperCase())}] ${risk.category}: ${risk.message}`);
-      console.log(`    Evidence: "${risk.evidence}"`);
+      console.log(`  [${sevColor(risk.severity.toUpperCase())}] ${risk.category}`);
+      console.log(`    Message:   ${risk.message}`);
+      console.log(`    Evidence:  "${risk.evidence}"`);
+      if (risk.explanation) {
+        console.log(`    Why risk:  ${dim(risk.explanation)}`);
+      }
+      console.log('');
     }
   }
-  console.log('');
 
-  console.log(bold('MISSING EVIDENCE'));
-  console.log('─'.repeat(60));
-  if (missingEvidence.length === 0) {
-    console.log(green('None'));
-  } else {
-    for (const me of missingEvidence) {
-      console.log(`  • ${me}`);
-    }
-  }
-  console.log('');
-
-  console.log(bold('RECOMMENDED NEXT ACTION'));
-  console.log('─'.repeat(60));
-  console.log(recommendedNextAction);
-  console.log('');
-
+  // -- 6. RECOMMENDED NEXT ACTION --
+  console.log(bold('6. RECOMMENDED NEXT ACTION'));
+  console.log(dim('\u2500'.repeat(60)));
+  console.log(`  ${recommendedNextAction}`);
   if (suggestedCommitMessage) {
-    console.log(bold('SUGGESTED COMMIT MESSAGE'));
-    console.log('─'.repeat(60));
-    console.log(`  ${suggestedCommitMessage}`);
-    console.log('');
+    console.log(`\n  Suggested commit: ${dim(suggestedCommitMessage)}`);
   }
+  console.log('');
 
-  console.log(bold('COMMIT PACKET SUMMARY'));
-  console.log('─'.repeat(60));
-  console.log(`  Human inspection required: ${yellow('YES')}`);
-  console.log(`  Commit recommendation: ${result.commitPacket.commitRecommendation === 'YES' ? green('YES') : red('NO')}`);
-  console.log(`  Changed files: ${result.commitPacket.changedFiles.length}`);
-  console.log(`  Checks run: ${result.commitPacket.checks.length}`);
-  console.log(`  Risks found: ${result.commitPacket.risks.length}`);
+  // -- 7. COPY-PASTE COMMIT READINESS SUMMARY --
+  console.log(bold('7. COPY-PASTE COMMIT READINESS SUMMARY'));
+  console.log(dim('\u2500'.repeat(60)));
+  console.log(dim('  (Copy the block below to share with ChatGPT, Operator, or review notes)'));
+  console.log('');
+  console.log(result.commitReadinessSummary.text);
   console.log('');
 }
 

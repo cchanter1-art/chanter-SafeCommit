@@ -38,17 +38,24 @@ export async function review(options: ReviewOptions): Promise<ReviewResult> {
   // Scan risks
   const risks = scanRisks(reportContent);
 
-  // Compute verdict
-  const { verdict, missingEvidence, reportConsistency } = computeVerdict(checks, parsedReport, risks, scope);
+  // Compute verdict (now returns validation and scope too)
+  const { verdict, missingEvidence, reportConsistency, validation, scope: scopeInfo } =
+    computeVerdict(checks, parsedReport, risks, scope);
 
   // Extract changed files
   const changedFiles = extractChangedFiles(checks);
 
-  // Build commit packet
-  const commitPacket = buildCommitPacket(repo, verdict, checks, risks, missingEvidence, reportConsistency, changedFiles);
+  // Build commit packet (passes validation and scope through)
+  const commitPacket = buildCommitPacket(
+    repo, verdict, checks, risks, missingEvidence,
+    reportConsistency, changedFiles, validation, scopeInfo
+  );
 
   // Build final result
-  const result = buildReviewResult(repo, verdict, checks, reportConsistency, changedFiles, risks, missingEvidence, commitPacket);
+  const result = buildReviewResult(
+    repo, verdict, checks, reportConsistency, changedFiles,
+    risks, missingEvidence, commitPacket
+  );
 
   // Write output if requested
   if (output) {
