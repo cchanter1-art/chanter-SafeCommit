@@ -1,264 +1,312 @@
-import type { Verdict, CheckResult, RiskFinding, ValidationSection, ScopeInfo } from './types.js';
+import type {
+  Verdict,
+  CheckResult,
+  RiskFinding,
+  ValidationSection,
+  ScopeInfo,
+  EvidenceConfidence,
+  EvidenceConfidenceCheck,
+} from './types.js';
 import type { ParsedReport } from './reportParser.js';
+import { extractChangedFiles } from './changedFiles.js';
+
+interface VerdictResult {
+  verdict: Verdict;
+  missingEvidence: string[];
+  reportConsistency: 'AGREE' | 'DISAGREE' | 'UNCERTAIN';
+  validation: ValidationSection;
+  scope: ScopeInfo;
+  evidenceConfidence: EvidenceConfidence;
+  blockers: string[];
+  warnings: string[];
+}
 
 export function computeVerdict(
   checks: CheckResult[],
   report: ParsedReport,
   risks: RiskFinding[],
   expectedScope?: string
-): {
-  verdict: Verdict;
-  missingEvidence: string[];
-  reportConsistency: 'AGREE' | 'DISAGREE' | 'UNCERTAIN';
-  validation: ValidationSection;
-  scope: ScopeInfo;
-} {
-  const missingEvidence: string[] = [];
-  const detected: string[] = [];
-  const missing: string[] = [];
-  const passed: string[] = [];
-  const failed: string[] = [];
+): VerdictResult {
+  const blockers: string[] = [];
+  const warnings: string[] = [];
+  const needsReviewReasons: string[] = [];
+  const validation = buildValidation(checks);
+  const scope = buildScopeInfo(expectedScope, report);
+  const changedFiles = extractChangedFiles(checks);
 
-  // Build validation breakdown from checks
+  const addBlocker = (message: string): void => {
+    if (!blockers.includes(message)) blockers.push(message);
+  };
+  const addWarning = (message: string, requiresReview = true): void => {
+    if (!warnings.includes(message)) warnings.push(message);
+    if (requiresReview && !needsReviewReasons.includes(message)) needsReviewReasons.push(message);
+  };
+
+  const reportExists = Boolean(
+    report.rawText.trim() ||
+      report.claims.length > 0 ||
+      report.mentionsTestsPassed ||
+      report.mentionsBuildPassed ||
+      report.mentionsTypecheckPassed
+  );
+  const validationClaimCount = [
+    report.mentionsTestsPassed,
+    report.mentionsBuildPassed,
+    report.mentionsTypecheckPassed,
+  ].filter(Boolean).length;
+  const validationPresent = report.hasValidationEvidence ?? validationClaimCount > 0;
+  const validationSpecific =
+    report.hasSpecificValidationEvidence ?? validationClaimCount >= 2;
+  const validationComplete =
+    report.hasCompleteValidationEvidence ?? validationClaimCount >= 3;
+  const commitClaim = report.commitRecommendationClaim ?? 'NONE';
+
+  if (!reportExists) {
+    addBlocker('Implementation report is missing or empty.');
+  }
+
   for (const check of checks) {
-    detected.push(check.command);
-    if (check.status === 'PASS') {
-      passed.push(check.command);
-    } else if (check.status === 'FAIL' || check.status === 'ERROR') {
-      failed.push(check.command);
+    if (check.status === 'FAIL') {
+      addBlocker(`Validation command failed: ${check.command}.`);
+    } else if (check.status === 'ERROR') {
+      addBlocker(`Validation command could not be executed: ${check.command}.`);
     } else if (check.status === 'MISSING') {
-      missing.push(check.command);
+      addWarning(`Missing npm script: ${check.command}; validation is incomplete.`);
+    } else if (check.status === 'UNKNOWN') {
+      addWarning(`Command result is unknown: ${check.command}; outcome is unverifiable.`);
     }
   }
 
-  // --- BLOCKED checks (highest priority) ---
+  const claimChecks: Array<[boolean, string]> = [
+    [report.mentionsTestsPassed, 'npm test'],
+    [report.mentionsBuildPassed, 'npm run build'],
+    [report.mentionsTypecheckPassed, 'npm run typecheck'],
+  ];
+  let reportConsistency: VerdictResult['reportConsistency'] = 'AGREE';
 
-  // Any required command fails (not missing, but actual fail)
-  const failedCheck = checks.find((c) => c.status === 'FAIL');
-  if (failedCheck) {
-    return {
-      verdict: 'BLOCKED',
-      missingEvidence: [`Command failed: ${failedCheck.command}`],
-      reportConsistency: 'DISAGREE',
-      validation: { detected, missing, passed, failed },
-      scope: buildScopeInfo(expectedScope, report),
-    };
+  for (const [isClaimedPassed, command] of claimChecks) {
+    if (!isClaimedPassed) continue;
+    const check = checks.find((candidate) => candidate.command === command);
+    if (!check || check.status === 'MISSING' || check.status === 'UNKNOWN') {
+      reportConsistency = 'UNCERTAIN';
+      addWarning(`Report claims ${command} passed, but no inspectable result is available.`);
+    } else if (check.status !== 'PASS') {
+      reportConsistency = 'DISAGREE';
+      addBlocker(`Report claims ${command} passed, but the terminal result is ${check.status}.`);
+    }
   }
 
-  // git diff --check fails (whitespace errors)
-  const diffCheck = checks.find((c) => c.command === 'git diff --check');
-  if (diffCheck && diffCheck.status === 'FAIL') {
-    return {
-      verdict: 'BLOCKED',
-      missingEvidence: ['git diff --check found whitespace errors — fix before committing'],
-      reportConsistency: 'DISAGREE',
-      validation: { detected, missing, passed, failed },
-      scope: buildScopeInfo(expectedScope, report),
-    };
+  for (const risk of risks.filter((finding) => finding.severity === 'severe')) {
+    addBlocker(`[${risk.category}] ${risk.message}; evidence: "${risk.evidence}".`);
   }
 
-  // Command execution errors unexpectedly
-  const errorCheck = checks.find((c) => c.status === 'ERROR');
-  if (errorCheck) {
-    return {
-      verdict: 'BLOCKED',
-      missingEvidence: [`Command execution error: ${errorCheck.command}`],
-      reportConsistency: 'DISAGREE',
-      validation: { detected, missing, passed, failed },
-      scope: buildScopeInfo(expectedScope, report),
-    };
+  if (report.isVague && reportExists) {
+    addWarning('Report wording is ambiguous or lacks specific implementation claims.');
   }
 
-  // Report claims tests passed but actual terminal check failed
-  const testCheck = checks.find((c) => c.command === 'npm test');
-  if (report.mentionsTestsPassed && testCheck && testCheck.status !== 'PASS') {
-    const detail = testCheck.status === 'FAIL'
-      ? 'Report claims tests passed but terminal test run failed'
-      : 'Report claims tests passed but no test command was run';
-    return {
-      verdict: 'BLOCKED',
-      missingEvidence: [detail],
-      reportConsistency: 'DISAGREE',
-      validation: { detected, missing, passed, failed },
-      scope: buildScopeInfo(expectedScope, report),
-    };
+  if (changedFiles.length === 0) {
+    addWarning('No changed files were detected; the implementation scope cannot be inspected.');
   }
 
-  // Severe risks detected
-  const severeRisks = risks.filter((r) => r.severity === 'severe');
-  if (severeRisks.length > 0) {
-    const riskMessages = severeRisks.map(
-      (r) => `[${r.category}] ${r.message} — evidence: "${r.evidence}"`
+  if (expectedScope && !report.scopeDescription) {
+    addWarning(`Requested scope "${expectedScope}" is not stated in the report.`);
+  } else if (expectedScope && report.scopeDescription && !scope.match) {
+    addWarning(
+      `Report scope does not match the request: expected "${expectedScope}", reported "${report.scopeDescription}".`
     );
-    return {
-      verdict: 'BLOCKED',
-      missingEvidence: riskMessages,
-      reportConsistency: 'DISAGREE',
-      validation: { detected, missing, passed, failed },
-      scope: buildScopeInfo(expectedScope, report),
-    };
+  } else if (!expectedScope) {
+    addWarning('No requested scope was provided; human scope inspection is required.', false);
   }
 
-  // --- NEEDS_REVIEW checks ---
+  const expectedScopeFiles = extractFilePaths(expectedScope ?? '');
+  const explicitlyReportedFiles = report.hasExplicitFileScope ? report.reportedFiles ?? [] : [];
+  const allowedFiles = expectedScopeFiles.length > 0 ? expectedScopeFiles : explicitlyReportedFiles;
+  const outOfScopeFiles = allowedFiles.length > 0
+    ? changedFiles.filter((file) => !allowedFiles.some((allowed) => pathsMatch(file, allowed)))
+    : [];
 
-  // npm scripts missing
-  const missingScripts = checks.filter((c) => c.status === 'MISSING');
-  if (missingScripts.length > 0) {
-    for (const m of missingScripts) {
-      missingEvidence.push(`Missing npm script: ${m.command} — package.json may not define this command`);
-    }
-  }
-
-  // Unknown command results
-  const unknownCheck = checks.find((c) => c.status === 'UNKNOWN');
-  if (unknownCheck) {
-    missingEvidence.push(`Command result unknown: ${unknownCheck.command} — cannot determine outcome`);
-    return {
-      verdict: 'NEEDS_REVIEW',
-      missingEvidence,
-      reportConsistency: 'UNCERTAIN',
-      validation: { detected, missing, passed, failed },
-      scope: buildScopeInfo(expectedScope, report),
-    };
-  }
-
-  // Report is vague
-  if (report.isVague) {
-    missingEvidence.push('Agent report is vague or lacks specific claims — cannot verify implementation details');
-    return {
-      verdict: 'NEEDS_REVIEW',
-      missingEvidence,
-      reportConsistency: 'UNCERTAIN',
-      validation: { detected, missing, passed, failed },
-      scope: buildScopeInfo(expectedScope, report),
-    };
-  }
-
-  // Changed files are unclear
-  const diffStat = checks.find((c) => c.command === 'git diff --stat');
-  if (!diffStat || !diffStat.details.includes('stdout=') || (diffStat.details.includes('stdout=') && (diffStat.details.split('stdout=')[1]?.trim() === '' || diffStat.details.split('stdout=')[1]?.trim() === ';'))) {
-    missingEvidence.push('Changed files summary is unclear or empty — verify which files were modified');
-  }
-
-  // Expected scope mismatch
-  const scopeInfo = buildScopeInfo(expectedScope, report);
-  if (!scopeInfo.match && expectedScope && report.scopeDescription) {
-    missingEvidence.push(
-      `Scope mismatch: Expected "${expectedScope}" but report describes "${report.scopeDescription}"`
-    );
-    return {
-      verdict: 'NEEDS_REVIEW',
-      missingEvidence,
-      reportConsistency: 'UNCERTAIN',
-      validation: { detected, missing, passed, failed },
-      scope: scopeInfo,
-    };
-  }
-
-  // Target repo is dirty in unexpected ways
-  const statusCheck = checks.find((c) => c.command === 'git status --short');
-  if (statusCheck && statusCheck.details.includes('stdout=')) {
-    const stdoutPart = statusCheck.details.split('stdout=')[1]?.split(';')[0] || '';
-    if (stdoutPart.trim().length === 0) {
-      missingEvidence.push('No staged or unstaged changes detected — verify the working tree has expected modifications');
-    }
-  }
-
-  // Report vs terminal consistency check
-  const buildCheck = checks.find((c) => c.command === 'npm run build');
-  const typecheckCheck = checks.find((c) => c.command === 'npm run typecheck');
-
-  let reportConsistency: 'AGREE' | 'DISAGREE' | 'UNCERTAIN' = 'AGREE';
-
-  if (report.mentionsTestsPassed && testCheck && testCheck.status === 'PASS') {
-    // consistent
-  } else if (report.mentionsTestsPassed && testCheck && (testCheck.status === 'FAIL' || testCheck.status === 'ERROR')) {
-    reportConsistency = 'DISAGREE';
-  } else if (!report.mentionsTestsPassed && testCheck && testCheck.status === 'PASS') {
-    // report didn't mention but tests pass — okay
-  }
-
-  if (report.mentionsBuildPassed && buildCheck && buildCheck.status === 'PASS') {
-    // consistent
-  } else if (report.mentionsBuildPassed && buildCheck && (buildCheck.status === 'FAIL' || buildCheck.status === 'ERROR')) {
+  if (outOfScopeFiles.length > 0) {
+    addBlocker(`Out-of-scope changed files detected: ${outOfScopeFiles.join(', ')}.`);
     reportConsistency = 'DISAGREE';
   }
 
-  if (report.mentionsTypecheckPassed && typecheckCheck && typecheckCheck.status === 'PASS') {
-    // consistent
-  } else if (report.mentionsTypecheckPassed && typecheckCheck && (typecheckCheck.status === 'FAIL' || typecheckCheck.status === 'ERROR')) {
+  if (!validationPresent) {
+    const message = 'Report does not include validation evidence.';
+    if (commitClaim === 'YES') addBlocker(`${message} The commit-readiness claim is not justified.`);
+    else addWarning(message);
+  } else if (!validationSpecific) {
+    const message = 'Validation evidence is too general to inspect; include exact commands and outcomes.';
+    if (commitClaim === 'YES') addBlocker(`${message} The commit-readiness claim is not justified.`);
+    else addWarning(message);
+  } else if (!validationComplete) {
+    addWarning('Report validation evidence is partial; include typecheck, test, and build outcomes.');
+  }
+
+  if (report.mentionsHumanInspection === false) {
+    addWarning('Report does not state that a human inspected the diff or output.');
+  }
+
+  const requiredChecksPass = checks.every((check) => check.status === 'PASS');
+  const scopeEvidenceMatches = !expectedScope || scope.match;
+  const humanInspectionAddressed = report.mentionsHumanInspection !== false;
+  const commitEvidenceReady =
+    reportExists &&
+    validationPresent &&
+    validationSpecific &&
+    validationComplete &&
+    requiredChecksPass &&
+    scopeEvidenceMatches &&
+    outOfScopeFiles.length === 0 &&
+    humanInspectionAddressed;
+  const commitEvidenceHasNoBlockers = blockers.length === 0;
+  const justifiedCommitEvidence = commitEvidenceReady && commitEvidenceHasNoBlockers;
+
+  if (commitClaim === 'YES' && !justifiedCommitEvidence) {
+    addBlocker('Report claims commit readiness without complete, inspectable supporting evidence.');
     reportConsistency = 'DISAGREE';
+  } else if (commitClaim === 'NO') {
+    addWarning('Report recommends not committing; resolve the stated concern before proceeding.');
+    reportConsistency = 'UNCERTAIN';
   }
 
-  if (reportConsistency === 'DISAGREE') {
-    return {
-      verdict: 'BLOCKED',
-      missingEvidence: ['Report claims do not match terminal results — possible agent hallucination'],
-      reportConsistency: 'DISAGREE',
-      validation: { detected, missing, passed, failed },
-      scope: scopeInfo,
-    };
+  if (blockers.length > 0 && reportConsistency === 'AGREE') {
+    reportConsistency = risks.some((risk) => risk.severity === 'severe') ? 'DISAGREE' : 'UNCERTAIN';
+  } else if (needsReviewReasons.length > 0 && reportConsistency === 'AGREE') {
+    reportConsistency = 'UNCERTAIN';
   }
 
-  // If we have missing evidence but all checks pass, it's SAFE_TO_REVIEW
-  if (missingEvidence.length > 0) {
-    return {
-      verdict: 'NEEDS_REVIEW',
-      missingEvidence,
-      reportConsistency,
-      validation: { detected, missing, passed, failed },
-      scope: scopeInfo,
-    };
+  const evidenceConfidence = buildEvidenceConfidence({
+    reportExists,
+    scope,
+    expectedScope,
+    validationPresent,
+    validationSpecific,
+    validationComplete,
+    mentionsHumanInspection: report.mentionsHumanInspection,
+    commitClaim,
+    commitEvidenceReady: justifiedCommitEvidence,
+  });
+
+  let verdict: Verdict;
+  if (blockers.length > 0) {
+    verdict = 'BLOCKED';
+  } else if (needsReviewReasons.length > 0) {
+    verdict = 'NEEDS_REVIEW';
+  } else if (!expectedScope) {
+    verdict = 'SAFE_TO_REVIEW';
+  } else if (justifiedCommitEvidence && reportConsistency === 'AGREE') {
+    verdict = 'SAFE_TO_COMMIT';
+  } else {
+    verdict = 'SAFE_TO_REVIEW';
   }
 
-  // No expected scope provided — require human inspection
-  if (!expectedScope) {
-    missingEvidence.push('No expected scope provided; human inspection recommended to verify changes match intent');
-    return {
-      verdict: 'SAFE_TO_REVIEW',
-      missingEvidence,
-      reportConsistency,
-      validation: { detected, missing, passed, failed },
-      scope: scopeInfo,
-    };
-  }
-
-  // If report doesn't mention scope but scope was expected
-  if (expectedScope && !report.mentionsScope) {
-    missingEvidence.push('Report does not mention scope; cannot verify scope match against expected scope');
-    return {
-      verdict: 'SAFE_TO_REVIEW',
-      missingEvidence,
-      reportConsistency,
-      validation: { detected, missing, passed, failed },
-      scope: scopeInfo,
-    };
-  }
-
-  // --- SAFE_TO_COMMIT (strict criteria) ---
-  const allPass = checks.every((c) => c.status === 'PASS' || c.status === 'MISSING');
-  const noSevereRisks = severeRisks.length === 0;
-  const diffCheckPass = diffCheck?.status === 'PASS';
-  const clearFiles = diffStat?.status === 'PASS' && diffStat?.details.includes('stdout=');
-  const scopeMatch = !expectedScope || (report.mentionsScope && !!report.scopeDescription);
-
-  if (allPass && noSevereRisks && diffCheckPass && clearFiles && scopeMatch && reportConsistency === 'AGREE') {
-    return {
-      verdict: 'SAFE_TO_COMMIT',
-      missingEvidence,
-      reportConsistency: 'AGREE',
-      validation: { detected, missing, passed, failed },
-      scope: scopeInfo,
-    };
-  }
-
-  // Default fallback
   return {
-    verdict: 'SAFE_TO_REVIEW',
-    missingEvidence,
+    verdict,
+    missingEvidence: [...new Set([...blockers, ...warnings])],
     reportConsistency,
-    validation: { detected, missing, passed, failed },
-    scope: scopeInfo,
+    validation,
+    scope,
+    evidenceConfidence,
+    blockers,
+    warnings,
+  };
+}
+
+function buildValidation(checks: CheckResult[]): ValidationSection {
+  const detected = checks.map((check) => check.command);
+  const missing = checks.filter((check) => check.status === 'MISSING').map((check) => check.command);
+  const passed = checks.filter((check) => check.status === 'PASS').map((check) => check.command);
+  const failed = checks
+    .filter((check) => check.status === 'FAIL' || check.status === 'ERROR')
+    .map((check) => check.command);
+  return { detected, missing, passed, failed };
+}
+
+function buildEvidenceConfidence(input: {
+  reportExists: boolean;
+  scope: ScopeInfo;
+  expectedScope?: string;
+  validationPresent: boolean;
+  validationSpecific: boolean;
+  validationComplete: boolean;
+  mentionsHumanInspection?: boolean;
+  commitClaim: 'YES' | 'NO' | 'NONE';
+  commitEvidenceReady: boolean;
+}): EvidenceConfidence {
+  const checks: EvidenceConfidenceCheck[] = [
+    {
+      criterion: 'REPORT_EXISTS',
+      status: input.reportExists ? 'PASS' : 'FAIL',
+      message: input.reportExists ? 'Report content is present.' : 'Report content is missing or empty.',
+    },
+    {
+      criterion: 'SCOPE_MATCH',
+      status: !input.expectedScope ? 'WARN' : input.scope.match ? 'PASS' : 'FAIL',
+      message: !input.expectedScope
+        ? 'No requested scope was supplied.'
+        : input.scope.match
+          ? 'Reported scope matches the requested scope.'
+          : 'Reported scope does not establish a match with the requested scope.',
+    },
+    {
+      criterion: 'VALIDATION_PRESENT',
+      status: input.validationPresent ? 'PASS' : 'FAIL',
+      message: input.validationPresent
+        ? 'The report includes validation evidence.'
+        : 'The report has no validation evidence.',
+    },
+    {
+      criterion: 'VALIDATION_SPECIFIC',
+      status: !input.validationPresent
+        ? 'FAIL'
+        : input.validationSpecific && input.validationComplete
+          ? 'PASS'
+          : 'WARN',
+      message: !input.validationSpecific
+        ? 'Validation evidence is not specific enough to inspect.'
+        : input.validationComplete
+          ? 'Validation commands and outcomes are inspectable and complete.'
+          : 'Validation evidence is inspectable but partial.',
+    },
+    {
+      criterion: 'HUMAN_INSPECTION',
+      status: input.mentionsHumanInspection === undefined
+        ? 'NOT_APPLICABLE'
+        : input.mentionsHumanInspection
+          ? 'PASS'
+          : 'WARN',
+      message: input.mentionsHumanInspection === undefined
+        ? 'Legacy parsed report did not expose a human-inspection field.'
+        : input.mentionsHumanInspection
+          ? 'The report states that human inspection occurred.'
+          : 'The report does not state that human inspection occurred.',
+    },
+    {
+      criterion: 'COMMIT_JUSTIFICATION',
+      status: input.commitEvidenceReady ? 'PASS' : input.commitClaim === 'YES' ? 'FAIL' : 'WARN',
+      message: input.commitEvidenceReady
+        ? 'Available evidence justifies the tool commit recommendation.'
+        : input.commitClaim === 'YES'
+          ? 'The report commit claim is not justified by complete evidence.'
+          : 'Evidence is insufficient for a commit recommendation.',
+    },
+  ];
+
+  const scoredChecks = checks.filter((check) => check.status !== 'NOT_APPLICABLE');
+  const earned = scoredChecks.reduce((total, check) => {
+    if (check.status === 'PASS') return total + 100;
+    if (check.status === 'WARN') return total + 50;
+    return total;
+  }, 0);
+  const score = scoredChecks.length > 0 ? Math.round(earned / scoredChecks.length) : 0;
+  const hasFailure = scoredChecks.some((check) => check.status === 'FAIL');
+  const level = !hasFailure && score >= 80 ? 'HIGH' : score >= 50 ? 'MEDIUM' : 'LOW';
+
+  return {
+    level,
+    score,
+    summary: `${level} confidence (${score}/100): ${checks.filter((check) => check.status === 'PASS').length} passed, ${checks.filter((check) => check.status === 'WARN').length} warnings, ${checks.filter((check) => check.status === 'FAIL').length} failed.`,
+    checks,
   };
 }
 
@@ -268,21 +316,35 @@ function buildScopeInfo(expectedScope: string | undefined, report: ParsedReport)
   let message: string;
 
   if (!expectedScope && !reported) {
-    message = 'No scope provided — human inspection recommended';
+    message = 'No scope provided - human inspection recommended';
   } else if (!expectedScope) {
     message = reported
-      ? `Report describes scope as: "${reported}" — no expected scope to compare against`
+      ? `Report describes scope as: "${reported}" - no expected scope to compare against`
       : 'No scope information available';
   } else if (!reported) {
-    message = `Expected scope "${expectedScope}" — report does not mention scope`;
+    message = `Expected scope "${expectedScope}" - report does not mention scope`;
   } else {
-    const expLower = expectedScope.toLowerCase();
-    const repLower = reported.toLowerCase();
-    match = expLower.includes(repLower) || repLower.includes(expLower);
+    const expected = normalizeScope(expectedScope);
+    const actual = normalizeScope(reported);
+    match = expected.includes(actual) || actual.includes(expected);
     message = match
       ? `Expected scope "${expectedScope}" matches reported "${reported}"`
       : `MISMATCH: Expected scope "${expectedScope}" does not match reported "${reported}"`;
   }
 
   return { expected: expectedScope, reported, match, message };
+}
+
+function normalizeScope(scope: string): string {
+  return scope.toLowerCase().replace(/[^a-z0-9./\\-]+/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function extractFilePaths(text: string): string[] {
+  const matches = text.match(/(?:[\w.-]+[\\/])+[\w.-]+\.[A-Za-z0-9]+/g) ?? [];
+  return [...new Set(matches.map((file) => file.replace(/^\.\//, '').replace(/\\/g, '/')))];
+}
+
+function pathsMatch(actual: string, allowed: string): boolean {
+  const normalize = (path: string): string => path.replace(/^\.\//, '').replace(/\\/g, '/').toLowerCase();
+  return normalize(actual) === normalize(allowed);
 }

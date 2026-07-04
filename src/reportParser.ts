@@ -9,6 +9,14 @@ export interface ParsedReport {
   mentionsScope: boolean;
   scopeDescription?: string;
   isVague: boolean;
+  /** P0.3 fields are optional so callers constructing P0.2 ParsedReport fixtures remain compatible. */
+  reportedFiles?: string[];
+  hasExplicitFileScope?: boolean;
+  hasValidationEvidence?: boolean;
+  hasSpecificValidationEvidence?: boolean;
+  hasCompleteValidationEvidence?: boolean;
+  mentionsHumanInspection?: boolean;
+  commitRecommendationClaim?: 'YES' | 'NO' | 'NONE';
 }
 
 const TEST_PASS_PATTERNS = [
@@ -69,6 +77,42 @@ const SCOPE_PATTERNS = [
   /feature:\s*(.+)/i,
   /what\s+was\s+done:\s*(.+)/i,
 ];
+
+const HUMAN_INSPECTION_PATTERN =
+  /\b(human (?:inspection|review)|manual(?:ly)? (?:inspect|inspection|review)|reviewed? (?:the )?(?:diff|changes)|visual inspection)\b/i;
+
+const COMMIT_YES_PATTERN =
+  /\b(safe to commit|ready (?:for|to) commit|commit recommendation\s*:\s*yes|can be committed)\b/i;
+
+const COMMIT_NO_PATTERN =
+  /\b(do not commit|not safe to commit|commit recommendation\s*:\s*no|commit is blocked)\b/i;
+
+const EXPLICIT_FILE_SCOPE_PATTERN =
+  /^\s*(?:#{1,6}\s*)?(?:files? changed|changed files?|files? modified|modified files?|file scope)\s*:?\s*$/im;
+
+const FILE_PATH_PATTERN =
+  /(?:^|[\s`"'(])((?:[A-Za-z]:)?(?:[\w.-]+[\\/])*[\w.-]+\.[A-Za-z0-9]+)(?=$|[\s`"'),:;])/g;
+
+function extractReportedFiles(text: string): string[] {
+  const files: string[] = [];
+  let match: RegExpExecArray | null;
+
+  while ((match = FILE_PATH_PATTERN.exec(text)) !== null) {
+    const file = match[1].replace(/^\.\//, '').replace(/\\/g, '/');
+    if (!files.includes(file)) files.push(file);
+  }
+
+  return files;
+}
+
+function hasSpecificValidationEvidence(text: string, validationClaimCount: number): boolean {
+  const exactCommandWithResult =
+    /\b(?:npm (?:run )?(?:typecheck|build|test)|git diff --check)\b[^\n.]{0,80}\b(?:pass(?:ed)?|fail(?:ed)?|exit(?:ed)?\s*(?:code)?\s*[=:]?\s*\d+|success(?:ful(?:ly)?)?)\b/i;
+  const inspectableResult =
+    /\b(?:exit\s*code|tests?\s*:\s*\d+|checks?\s*:\s*\d+|\d+\s+(?:tests?|checks?)\s+passed)\b/i;
+
+  return exactCommandWithResult.test(text) || inspectableResult.test(text) || validationClaimCount >= 3;
+}
 
 function extractClaims(text: string): ReportClaim[] {
   const claims: ReportClaim[] = [];
@@ -156,6 +200,24 @@ export function parseReport(text: string): ParsedReport {
     }
   }
 
+  const validationClaimCount = [
+    mentionsTestsPassed,
+    mentionsBuildPassed,
+    mentionsTypecheckPassed,
+  ].filter(Boolean).length;
+  const hasValidationEvidence =
+    validationClaimCount > 0 || /\bvalidation\s*(?:results?|evidence)?\s*:/i.test(text);
+  const hasCompleteValidationEvidence =
+    validationClaimCount >= 3 ||
+    /\b(?:all|required)\s+(?:validation\s+)?checks?\s+(?:passed|completed successfully)\b/i.test(text) ||
+    /\b(?:[3-9]|\d{2,})\s*\/\s*(?:[3-9]|\d{2,})\s+(?:validation\s+)?checks?\s+passed\b/i.test(text);
+  const reportedFiles = extractReportedFiles(text);
+  const commitRecommendationClaim = COMMIT_NO_PATTERN.test(text)
+    ? 'NO'
+    : COMMIT_YES_PATTERN.test(text)
+      ? 'YES'
+      : 'NONE';
+
   return {
     rawText: text,
     claims,
@@ -165,5 +227,12 @@ export function parseReport(text: string): ParsedReport {
     mentionsScope,
     scopeDescription,
     isVague: isReportVague(text, claims),
+    reportedFiles,
+    hasExplicitFileScope: EXPLICIT_FILE_SCOPE_PATTERN.test(text),
+    hasValidationEvidence,
+    hasSpecificValidationEvidence: hasSpecificValidationEvidence(text, validationClaimCount),
+    hasCompleteValidationEvidence,
+    mentionsHumanInspection: HUMAN_INSPECTION_PATTERN.test(text),
+    commitRecommendationClaim,
   };
 }

@@ -46,6 +46,28 @@ export interface ScopeInfo {
   message: string;
 }
 
+export type EvidenceConfidenceLevel = 'HIGH' | 'MEDIUM' | 'LOW';
+
+export interface EvidenceConfidenceCheck {
+  criterion:
+    | 'REPORT_EXISTS'
+    | 'SCOPE_MATCH'
+    | 'VALIDATION_PRESENT'
+    | 'VALIDATION_SPECIFIC'
+    | 'HUMAN_INSPECTION'
+    | 'COMMIT_JUSTIFICATION';
+  status: 'PASS' | 'WARN' | 'FAIL' | 'NOT_APPLICABLE';
+  message: string;
+}
+
+/** P0.3: inspectable explanation of how much confidence the report evidence supports. */
+export interface EvidenceConfidence {
+  level: EvidenceConfidenceLevel;
+  score: number;
+  summary: string;
+  checks: EvidenceConfidenceCheck[];
+}
+
 /** Copy-paste ready commit readiness summary text block */
 export interface CommitReadinessSummary {
   /** Pre-formatted text block ready for copy-paste */
@@ -66,6 +88,9 @@ export interface CommitReadinessSummary {
     humanInspectionRequired: boolean;
     commitRecommendation: 'YES' | 'NO';
     reportConsistency: 'AGREE' | 'DISAGREE' | 'UNCERTAIN';
+    evidenceConfidence: EvidenceConfidence;
+    blockers: string[];
+    warnings: string[];
   };
 }
 
@@ -87,6 +112,12 @@ export interface CommitPacket {
   scope: ScopeInfo;
   /** P0.2: copy-paste readiness summary */
   commitReadinessSummary: CommitReadinessSummary;
+  /** P0.3: structured report-evidence confidence */
+  evidenceConfidence: EvidenceConfidence;
+  /** P0.3: reasons that prevent commit recommendation */
+  blockers: string[];
+  /** P0.3: non-blocking evidence gaps requiring review */
+  warnings: string[];
 }
 
 export interface ReviewOptions {
@@ -116,4 +147,10 @@ export interface ReviewResult {
   scope: ScopeInfo;
   /** P0.2: copy-paste readiness summary */
   commitReadinessSummary: CommitReadinessSummary;
+  /** P0.3: structured report-evidence confidence */
+  evidenceConfidence: EvidenceConfidence;
+  /** P0.3: reasons that prevent commit recommendation */
+  blockers: string[];
+  /** P0.3: non-blocking evidence gaps requiring review */
+  warnings: string[];
 }

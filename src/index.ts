@@ -5,6 +5,7 @@ import { parseReport, type ParsedReport } from './reportParser.js';
 import { scanRisks } from './riskScanner.js';
 import { computeVerdict } from './verdictEngine.js';
 import { buildCommitPacket, buildReviewResult } from './commitPacket.js';
+import { extractChangedFiles } from './changedFiles.js';
 
 export async function review(options: ReviewOptions): Promise<ReviewResult> {
   const { repo, report: reportPath, reportText, scope, json: _json, output } = options;
@@ -39,7 +40,16 @@ export async function review(options: ReviewOptions): Promise<ReviewResult> {
   const risks = scanRisks(reportContent);
 
   // Compute verdict (now returns validation and scope too)
-  const { verdict, missingEvidence, reportConsistency, validation, scope: scopeInfo } =
+  const {
+    verdict,
+    missingEvidence,
+    reportConsistency,
+    validation,
+    scope: scopeInfo,
+    evidenceConfidence,
+    blockers,
+    warnings,
+  } =
     computeVerdict(checks, parsedReport, risks, scope);
 
   // Extract changed files
@@ -48,7 +58,8 @@ export async function review(options: ReviewOptions): Promise<ReviewResult> {
   // Build commit packet (passes validation and scope through)
   const commitPacket = buildCommitPacket(
     repo, verdict, checks, risks, missingEvidence,
-    reportConsistency, changedFiles, validation, scopeInfo
+    reportConsistency, changedFiles, validation, scopeInfo,
+    evidenceConfidence, blockers, warnings
   );
 
   // Build final result
@@ -63,32 +74,6 @@ export async function review(options: ReviewOptions): Promise<ReviewResult> {
   }
 
   return result;
-}
-
-function extractChangedFiles(checks: CheckResult[]): string[] {
-  const diffStat = checks.find((c) => c.command === 'git diff --stat');
-  if (!diffStat || !diffStat.details.includes('stdout=')) return [];
-
-  const stdoutMatch = diffStat.details.match(/stdout=([^;]*)/);
-  if (!stdoutMatch) return [];
-
-  const stdout = stdoutMatch[1];
-  const files: string[] = [];
-
-  for (const line of stdout.split('\n')) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    // git diff --stat lines look like: " src/file.ts | 10 +++++-----"
-    const fileMatch = trimmed.match(/^\s*([^|]+)\s*\|/);
-    if (fileMatch) {
-      const file = fileMatch[1].trim();
-      if (file && !file.includes('...')) {
-        files.push(file);
-      }
-    }
-  }
-
-  return files;
 }
 
 export { parseReport, scanRisks, computeVerdict, buildCommitPacket, buildReviewResult };

@@ -39,4 +39,23 @@ describe('reportParser', () => {
     const report = parseReport('Tests failed on login component.');
     assert.strictEqual(report.mentionsTestsPassed, false);
   });
+
+  it('extracts P0.3 validation, file scope, human inspection, and commit claims', () => {
+    const report = parseReport(`
+Scope: evidence hardening
+Files changed:
+- src/index.ts
+npm test passed with exit code 0.
+Human inspection: reviewed the diff.
+Safe to commit.
+`);
+
+    assert.deepStrictEqual(report.reportedFiles, ['src/index.ts']);
+    assert.strictEqual(report.hasExplicitFileScope, true);
+    assert.strictEqual(report.hasValidationEvidence, true);
+    assert.strictEqual(report.hasSpecificValidationEvidence, true);
+    assert.strictEqual(report.hasCompleteValidationEvidence, false);
+    assert.strictEqual(report.mentionsHumanInspection, true);
+    assert.strictEqual(report.commitRecommendationClaim, 'YES');
+  });
 });
