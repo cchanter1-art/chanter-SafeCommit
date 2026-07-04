@@ -1,6 +1,6 @@
 {
   "name": "chanter-safecommit-lite",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Local developer utility to verify AI-agent implementation reports before committing code.",
   "type": "module",
   "main": "dist/src/index.js",

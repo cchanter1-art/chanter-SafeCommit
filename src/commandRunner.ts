@@ -48,7 +48,7 @@ function parseCommand(cmd: AllowedCommand): { program: string; args: string[] } 
     const npmCli = getNpmCliPath();
     const rest = cmd.slice(4); // after "npm "
 
-    // Handle "npm test" specially — it's a direct npm subcommand, not "npm run test"
+    // Handle "npm test" specially - it's a direct npm subcommand, not "npm run test"
     if (rest === 'test') {
       return npmCli
         ? { program: process.execPath, args: [npmCli, 'test'] }
