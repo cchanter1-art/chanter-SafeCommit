@@ -1,0 +1,9 @@
+node_modules/
+dist/
+coverage/
+.env
+.env.*
+*.log
+review-result.json
+agent-report.txt
+bad-report.txt

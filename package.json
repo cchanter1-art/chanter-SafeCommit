@@ -1,0 +1,32 @@
+{
+  "name": "chanter-safecommit-lite",
+  "version": "0.1.0",
+  "description": "Local developer utility to verify AI-agent implementation reports before committing code.",
+  "type": "module",
+  "main": "dist/src/index.js",
+  "bin": {
+    "safecommit": "dist/src/cli.js"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --test dist/tests/**/*.test.js",
+    "build": "tsc",
+    "clean": "rm -rf dist"
+  },
+  "keywords": [
+    "safecommit",
+    "chanter",
+    "ai-agent",
+    "code-review",
+    "cli"
+  ],
+  "author": "CHANTER",
+  "license": "MIT",
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.6.0"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}
