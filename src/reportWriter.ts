@@ -1,6 +1,7 @@
 ﻿import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { P1ReviewResult, P1Verdict } from './p1types.js';
+import { buildAdvisoryContract } from './advisoryContract.js';
 
 function verdictEmoji(v: P1Verdict): string {
   switch (v) { case 'GREEN': return '🟢'; case 'YELLOW': return '🟡'; case 'RED': return '🔴'; }
@@ -209,8 +210,34 @@ export function generateMarkdownReport(result: P1ReviewResult): string {
   }
   lines.push('');
 
-  // 10. Recommended Next Action
-  lines.push('## 10. Recommended Next Action');
+  // 9a. Advisory Contract (P1.1)
+  lines.push('## 10. Advisory Contract (P1.1)');
+  lines.push('');
+  lines.push('> **MODE:** ADVISORY_ONLY — SafeCommit is a review assistant, not a gatekeeper.');
+  lines.push('> **COMMIT APPROVAL:** NOT_GRANTED — human review is always required.');
+  lines.push('> **IS COMMIT GATE:** false — this tool never blocks, approves, or automates commits.');
+  lines.push('');
+  lines.push('| Field | Value |');
+  lines.push('|-------|-------|');
+  const contract = buildAdvisoryContract(result);
+  lines.push('| Schema | ' + '' + contract.schema + ' |');
+  lines.push('| Mode | **' + contract.mode + '** |');
+  lines.push('| Verdict | ' + verdictBox(result.verdict) + ' |');
+  lines.push('| Risk Level | ' + contract.riskLevel + ' |');
+  lines.push('| Changed Files | ' + String(contract.changedFileCount) + ' (tracked: ' + String(contract.trackedModifiedCount) + ', staged: ' + String(contract.stagedCount) + ', untracked: ' + String(contract.untrackedCount) + ') |');
+  lines.push('| Diff Check | ' + (contract.diffCheckPassed ? 'PASS' : 'FAIL') + ' |');
+  lines.push('| Validation | ' + (contract.validationConfigured ? (contract.validationPassed ? 'PASS' : 'FAIL') : 'NOT CONFIGURED') + ' |');
+  lines.push('| Severe Risks | ' + String(contract.severeRiskCount) + ' |');
+  lines.push('| Moderate Risks | ' + String(contract.moderateRiskCount) + ' |');
+  lines.push('| Blocked Paths | ' + String(contract.blockedPathCount) + ' |');
+  lines.push('| Blockers | ' + String(contract.blockerCount) + ' |');
+  lines.push('| Warnings | ' + String(contract.warningCount) + ' |');
+  lines.push('| Commit Approval | **' + contract.commitApproval + '** |');
+  lines.push('| Recommendation | **' + contract.commitRecommendation + '** |');
+  lines.push('');
+
+  // 10a. Recommended Next Action
+  lines.push('## 11. Recommended Next Action');
   lines.push('');
   lines.push(`> ${result.recommendedNextAction}`);
   lines.push('');
@@ -224,7 +251,7 @@ export function generateMarkdownReport(result: P1ReviewResult): string {
 /**
  * Write SAFE_COMMIT_REPORT.md and SAFE_COMMIT_REPORT.json to the report directory.
  */
-export function writeReports(result: P1ReviewResult, reportDir: string): { mdPath: string; jsonPath: string } {
+export function writeReports(result: P1ReviewResult, reportDir: string): { mdPath: string; jsonPath: string; contractPath: string } {
   mkdirSync(reportDir, { recursive: true });
 
   const mdContent = generateMarkdownReport(result);
@@ -235,5 +262,11 @@ export function writeReports(result: P1ReviewResult, reportDir: string): { mdPat
   const jsonPath = join(reportDir, 'SAFE_COMMIT_REPORT.json');
   writeFileSync(jsonPath, jsonContent, 'utf-8');
 
-  return { mdPath, jsonPath };
+  // P1.1: Write the Advisory Contract (stable, machine-readable)
+  const contract = buildAdvisoryContract(result);
+  const contractJson = JSON.stringify(contract, null, 2);
+  const contractPath = join(reportDir, 'ADVISORY_CONTRACT.json');
+  writeFileSync(contractPath, contractJson, 'utf-8');
+
+  return { mdPath, jsonPath, contractPath };
 }

@@ -81,6 +81,8 @@ export type { P1ReviewResult, P1Verdict, P1RiskFinding, P1BlockedPath, P1Validat
 export { loadConfig, configExists, resolveReportDir } from './config.js';
 export { writeReports, generateMarkdownReport } from './reportWriter.js';
 export { computeP1Verdict } from './p1VerdictEngine.js';
+export { buildAdvisoryContract } from './advisoryContract.js';
+export type { AdvisoryContract } from './advisoryContract.js';
 export { scanFilePaths, scanDiffContent, scanAll } from './p1RiskScanner.js';
 export { runValidation } from './p1ValidationRunner.js';
 
