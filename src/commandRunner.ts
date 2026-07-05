@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+﻿import { spawn } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import { existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
@@ -15,6 +15,23 @@ export const REVIEW_COMMANDS = [
   'git diff --check',
 ] as const;
 
+/** P1.0: additional metadata commands for one-command review */
+export const P1_META_COMMANDS = [
+  'git branch --show-current',
+  'git rev-parse HEAD',
+  'git diff --name-only',
+  'git diff',
+  'git diff --cached',
+] as const;
+
+/** All read-only git commands (review + meta) */
+export const ALL_READONLY_COMMANDS = [
+  ...REVIEW_COMMANDS,
+  ...P1_META_COMMANDS,
+] as const;
+
+export type ReadOnlyCommand = (typeof ALL_READONLY_COMMANDS)[number];
+
 export const ADVISORY_VALIDATION_COMMANDS = [
   'npm run typecheck',
   'npm test',
@@ -30,10 +47,6 @@ export type AllowedCommand = (typeof ALLOWED_COMMANDS)[number];
 
 const isWin = process.platform === 'win32';
 
-/**
- * Resolve npm CLI script path so we can spawn it via `node <script>`
- * instead of `npm.cmd` (avoids EINVAL on Windows Node 20+ with shell:false).
- */
 function resolveNpmCliPath(): string | undefined {
   try {
     const npmCli = join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
@@ -54,28 +67,22 @@ function getNpmCliPath(): string | undefined {
   return _npmCliPath;
 }
 
-function parseCommand(cmd: AllowedCommand): { program: string; args: string[] } {
-  // On Windows, npm must be spawned as "node <npm-cli.js>" (not "npm.cmd")
-  // to avoid EINVAL with shell:false on Node 20+.
+function parseCommand(cmd: AllowedCommand | ReadOnlyCommand): { program: string; args: string[] } {
   if (cmd.startsWith('npm ')) {
     const npmCli = getNpmCliPath();
-    const rest = cmd.slice(4); // after "npm "
+    const rest = cmd.slice(4);
 
-    // Handle "npm test" specially - it's a direct npm subcommand, not "npm run test"
     if (rest === 'test') {
       return npmCli
         ? { program: process.execPath, args: [npmCli, 'test'] }
         : { program: isWin ? 'npm.cmd' : 'npm', args: ['test'] };
     }
 
-    // "npm run typecheck" => node <npm-cli> run typecheck
-    // "npm run build"     => node <npm-cli> run build
     return npmCli
       ? { program: process.execPath, args: [npmCli, ...rest.split(' ')] }
       : { program: isWin ? 'npm.cmd' : 'npm', args: rest.split(' ') };
   }
 
-  // Git commands
   const parts = cmd.split(' ');
   return { program: parts[0], args: parts.slice(1) };
 }
@@ -104,7 +111,7 @@ export async function validateRepo(repoPath: string): Promise<{ valid: boolean; 
 }
 
 export async function runCommand(
-  command: AllowedCommand,
+  command: AllowedCommand | ReadOnlyCommand,
   repoPath: string,
   timeoutMs = 120000
 ): Promise<CommandResult> {
@@ -125,7 +132,6 @@ export async function runCommand(
     const timer = setTimeout(() => {
       killed = true;
       child.kill('SIGTERM');
-      // Force kill after grace period
       setTimeout(() => {
         if (!child.killed) child.kill('SIGKILL');
       }, 5000);
@@ -201,45 +207,86 @@ export async function runAllCommands(
   return results;
 }
 
-function determineStatus(cmd: AllowedCommand, result: CommandResult): CheckResult['status'] {
+/**
+ * P1.0: Run the full read-only review command set (git review + metadata).
+ * Does NOT run npm validation commands.
+ */
+export async function runP1ReadOnlyCommands(repoPath: string): Promise<{
+  statusShort: CommandResult;
+  untracked: CommandResult;
+  cachedNameStatus: CommandResult;
+  nameStatus: CommandResult;
+  cachedStat: CommandResult;
+  stat: CommandResult;
+  cachedCheck: CommandResult;
+  diffCheck: CommandResult;
+  branch: CommandResult;
+  head: CommandResult;
+  nameOnly: CommandResult;
+  fullDiff: CommandResult;
+  fullDiffCached: CommandResult;
+}> {
+  const [
+    statusShort, untracked, cachedNameStatus, nameStatus,
+    cachedStat, stat, cachedCheck, diffCheck,
+    branch, head, nameOnly,
+    fullDiff, fullDiffCached,
+  ] = await Promise.all([
+    runCommand('git status --short', repoPath),
+    runCommand('git ls-files --others --exclude-standard', repoPath),
+    runCommand('git diff --cached --name-status', repoPath),
+    runCommand('git diff --name-status', repoPath),
+    runCommand('git diff --cached --stat', repoPath),
+    runCommand('git diff --stat', repoPath),
+    runCommand('git diff --cached --check', repoPath),
+    runCommand('git diff --check', repoPath),
+    runCommand('git branch --show-current', repoPath),
+    runCommand('git rev-parse HEAD', repoPath),
+    runCommand('git diff --name-only', repoPath),
+    runCommand('git diff', repoPath),
+    runCommand('git diff --cached', repoPath),
+  ]);
+
+  return {
+    statusShort, untracked, cachedNameStatus, nameStatus,
+    cachedStat, stat, cachedCheck, diffCheck,
+    branch, head, nameOnly,
+    fullDiff, fullDiffCached,
+  };
+}
+
+function determineStatus(cmd: AllowedCommand | ReadOnlyCommand, result: CommandResult): CheckResult['status'] {
   if (result.error) return 'ERROR';
 
-  switch (cmd) {
-    case 'git status --short':
-    case 'git ls-files --others --exclude-standard':
-    case 'git diff --cached --name-status':
-    case 'git diff --name-status':
-    case 'git diff --cached --stat':
-    case 'git diff --stat':
-      return result.exitCode === 0 ? 'INFO' : 'FAIL';
-    case 'git diff --cached --check':
-    case 'git diff --check':
-      // git diff --check exits 0 if no whitespace errors, non-zero if errors found
-      return result.exitCode === 0 ? 'PASS' : 'FAIL';
-    case 'npm run typecheck':
-      if (result.exitCode !== 0) {
-        const combined = (result.stdout + result.stderr).toLowerCase();
-        if (combined.includes('missing script')) return 'MISSING';
-        return 'FAIL';
-      }
-      return 'PASS';
-    case 'npm test':
-      if (result.exitCode !== 0) {
-        const combined = (result.stdout + result.stderr).toLowerCase();
-        if (combined.includes('missing script')) return 'MISSING';
-        return 'FAIL';
-      }
-      return 'PASS';
-    case 'npm run build':
-      if (result.exitCode !== 0) {
-        const combined = (result.stdout + result.stderr).toLowerCase();
-        if (combined.includes('missing script')) return 'MISSING';
-        return 'FAIL';
-      }
-      return 'PASS';
-    default:
-      return 'UNKNOWN';
+  // Git read-only info commands
+  if (cmd === 'git status --short' ||
+      cmd === 'git ls-files --others --exclude-standard' ||
+      cmd === 'git diff --cached --name-status' ||
+      cmd === 'git diff --name-status' ||
+      cmd === 'git diff --cached --stat' ||
+      cmd === 'git diff --stat' ||
+      cmd === 'git diff --name-only' ||
+      cmd === 'git branch --show-current' ||
+      cmd === 'git rev-parse HEAD') {
+    return result.exitCode === 0 ? 'INFO' : 'FAIL';
   }
+
+  // Git check commands
+  if (cmd === 'git diff --cached --check' || cmd === 'git diff --check') {
+    return result.exitCode === 0 ? 'PASS' : 'FAIL';
+  }
+
+  // npm commands
+  if (cmd === 'npm run typecheck' || cmd === 'npm test' || cmd === 'npm run build') {
+    if (result.exitCode !== 0) {
+      const combined = (result.stdout + result.stderr).toLowerCase();
+      if (combined.includes('missing script')) return 'MISSING';
+      return 'FAIL';
+    }
+    return 'PASS';
+  }
+
+  return 'UNKNOWN';
 }
 
 function formatDetails(result: CommandResult): string {
@@ -252,4 +299,11 @@ function formatDetails(result: CommandResult): string {
   if (out) parts.push(`stdout=${out.slice(0, 500)}${out.length > 500 ? '...' : ''}`);
   if (err) parts.push(`stderr=${err.slice(0, 500)}${err.length > 500 ? '...' : ''}`);
   return parts.join('; ');
+}
+
+/**
+ * Check if a command string is in the allowed read-only list.
+ */
+export function isAllowedReadOnly(command: string): boolean {
+  return ALL_READONLY_COMMANDS.includes(command as ReadOnlyCommand);
 }

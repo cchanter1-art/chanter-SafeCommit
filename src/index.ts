@@ -1,4 +1,4 @@
-import { promises as fs } from 'node:fs';
+﻿import { promises as fs } from 'node:fs';
 import type { ReviewResult, ReviewOptions, CheckResult } from './types.js';
 import { validateRepo, runAllCommands } from './commandRunner.js';
 import { parseReport, type ParsedReport } from './reportParser.js';
@@ -43,7 +43,7 @@ export async function review(options: ReviewOptions): Promise<ReviewResult> {
   // Scan risks
   const risks = scanRisks(reportContent);
 
-  // Compute verdict (now returns validation and scope too)
+  // Compute verdict
   const {
     verdict,
     missingEvidence,
@@ -59,7 +59,7 @@ export async function review(options: ReviewOptions): Promise<ReviewResult> {
   // Extract changed files
   const changedFiles = extractChangedFiles(checks);
 
-  // Build commit packet (passes validation and scope through)
+  // Build commit packet
   const commitPacket = buildCommitPacket(
     repo, verdict, checks, risks, missingEvidence,
     reportConsistency, changedFiles, validation, scopeInfo,
@@ -74,6 +74,15 @@ export async function review(options: ReviewOptions): Promise<ReviewResult> {
 
   return result;
 }
+
+// P1.0 exports
+export { reviewLocal } from './reviewEngine.js';
+export type { P1ReviewResult, P1Verdict, P1RiskFinding, P1BlockedPath, P1ValidationResult, SafeCommitConfig } from './p1types.js';
+export { loadConfig, configExists, resolveReportDir } from './config.js';
+export { writeReports, generateMarkdownReport } from './reportWriter.js';
+export { computeP1Verdict } from './p1VerdictEngine.js';
+export { scanFilePaths, scanDiffContent, scanAll } from './p1RiskScanner.js';
+export { runValidation } from './p1ValidationRunner.js';
 
 export { parseReport, scanRisks, computeVerdict, buildCommitPacket, buildReviewResult };
 export type { ReviewResult, ReviewOptions, CheckResult, ParsedReport };

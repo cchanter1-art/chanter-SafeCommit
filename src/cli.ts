@@ -1,33 +1,46 @@
-#!/usr/bin/env node
+﻿#!/usr/bin/env node
 import { review } from './index.js';
+import { reviewLocal } from './reviewEngine.js';
+import { resolveReportDir, loadConfig } from './config.js';
+import { resolve } from 'node:path';
 
 function printUsage(): void {
  console.log(`
-CHANTER SafeCommit Lite v0.2
+CHANTER SafeCommit P1.0 — One-Command Local Review Bundle
 
 Usage:
- safecommit review --repo "<path-to-target-repo>" --report "<path-to-agent-report.txt>" [--scope "<expected-scope>"] [--json] [--run-validation]
- safecommit review --repo "<path-to-target-repo>" --report-text "<pasted report text>" [--scope "<expected-scope>"] [--json] [--run-validation]
+  safecommit review --repo "<path-to-repo>"
+      Run local review (P1.0: self-contained, no external report needed)
+      Outputs: SAFE_COMMIT_REPORT.md + SAFE_COMMIT_REPORT.json
+
+  safecommit review --repo "<path-to-repo>" --report "<path-to-agent-report.txt>" [--scope "<expected-scope>"] [--json] [--run-validation]
+      Legacy mode: verify an agent-generated report against git state
+      (v0.2 compatible)
 
 Options:
- --repo Path to the target git repository (required)
- --report Path to the agent report text file
- --report-text Agent report text (alternative to --report)
- --scope Optional expected scope description
- --json Output JSON instead of formatted text
- --run-validation Explicitly run target npm validation scripts (advisory; may mutate)
- --output Disabled in advisory mode; SafeCommit does not write review files
- --help Show this help message
+  --repo          Path to the target git repository (required)
+  --report        Path to the agent report text file (legacy mode)
+  --report-text   Agent report text (legacy mode)
+  --scope         Optional expected scope description (legacy mode)
+  --json          Output JSON instead of formatted text
+  --run-validation Explicitly run target npm validation scripts (advisory; may mutate)
+  --output        Output file path (legacy mode, disabled by default)
+  --help, -h      Show this help message
 
-Advisory verdicts:
- BLOCKED_UNSAFE_CHANGE Unsafe evidence requires resolution and human review
- INSUFFICIENT_EVIDENCE Missing or unverifiable evidence requires human review
- VALIDATION_PASSED_REVIEW_REQUIRED Validation passed; commit approval is NOT_GRANTED
- NO_CHANGES_TO_REVIEW No changes were detected
+Advisory verdicts (P1.0):
+  GREEN   All checks pass. Low risk. Ready for human review.
+  YELLOW  Warnings present. Human review required.
+  RED     Blocked. Do not commit until issues are resolved.
+
+Legacy verdicts (v0.2):
+  BLOCKED_UNSAFE_CHANGE  Unsafe evidence requires resolution
+  INSUFFICIENT_EVIDENCE  Missing or unverifiable evidence
+  VALIDATION_PASSED_REVIEW_REQUIRED  Validation passed; approval NOT_GRANTED
+  NO_CHANGES_TO_REVIEW   No changes detected
 `);
 }
 
-function parseArgs(args: string[]): {
+interface ParsedArgs {
  repo?: string;
  report?: string;
  reportText?: string;
@@ -37,8 +50,10 @@ function parseArgs(args: string[]): {
  runValidation?: boolean;
  help?: boolean;
  command?: string;
-} {
- const result: ReturnType<typeof parseArgs> = {};
+}
+
+function parseArgs(args: string[]): ParsedArgs {
+ const result: ParsedArgs = {};
 
  for (let i = 0; i < args.length; i++) {
  const arg = args[i];
@@ -79,12 +94,108 @@ function parseArgs(args: string[]): {
  return result;
 }
 
-function printTerminalReport(result: Awaited<ReturnType<typeof review>>): void {
- const {
- projectPath, timestamp, verdict, checks, reportConsistency, changedFiles, risks,
- recommendedNextAction, suggestedCommitMessage, validation, scope,
- evidenceConfidence, blockers, warnings, changes, commitApproval,
- } = result;
+function isLegacyMode(parsed: ParsedArgs): boolean {
+  return !!(parsed.report || parsed.reportText);
+}
+
+async function runLegacyReview(parsed: ParsedArgs): Promise<void> {
+ if (!parsed.report && !parsed.reportText) {
+ console.error('Error: Either --report or --report-text is required for legacy review mode');
+ process.exit(1);
+ }
+
+ const result = await review({
+ repo: parsed.repo!,
+ report: parsed.report,
+ reportText: parsed.reportText,
+ scope: parsed.scope,
+ json: parsed.json,
+ output: parsed.output,
+ runValidation: parsed.runValidation,
+ });
+
+ if (parsed.json) {
+ console.log(JSON.stringify(result, null, 2));
+ } else {
+ printLegacyTerminalReport(result);
+ }
+
+ process.exit(
+ result.verdict === 'BLOCKED_UNSAFE_CHANGE' || result.verdict === 'INSUFFICIENT_EVIDENCE'
+ ? 1
+ : 0
+ );
+}
+
+async function runP1Review(parsed: ParsedArgs): Promise<void> {
+ const repoPath = resolve(parsed.repo!);
+ const config = loadConfig(repoPath);
+
+ console.log(`\n🔍 CHANTER SafeCommit P1.0 — Reviewing ${repoPath}...\n`);
+
+ const result = await reviewLocal({ repo: parsed.repo! });
+
+ // Terminal output
+ printP1TerminalReport(result);
+
+ // Show report file paths
+ const reportDir = resolveReportDir(config, repoPath);
+ console.log(`\n📄 Reports written to: ${reportDir}`);
+ console.log(`   SAFE_COMMIT_REPORT.md`);
+ console.log(`   SAFE_COMMIT_REPORT.json\n`);
+
+ if (parsed.json) {
+ console.log(JSON.stringify(result, null, 2));
+ }
+
+ process.exit(result.verdict === 'RED' ? 1 : 0);
+}
+
+function printP1TerminalReport(result: Awaited<ReturnType<typeof reviewLocal>>): void {
+ const bold = (s: string) => `\x1b[1m${s}\x1b[0m`;
+ const red = (s: string) => `\x1b[31m${s}\x1b[0m`;
+ const green = (s: string) => `\x1b[32m${s}\x1b[0m`;
+ const yellow = (s: string) => `\x1b[33m${s}\x1b[0m`;
+ const dim = (s: string) => `\x1b[2m${s}\x1b[0m`;
+
+ const verdictColor = result.verdict === 'GREEN' ? green : result.verdict === 'YELLOW' ? yellow : red;
+
+ console.log(bold('═══════════════════════════════════════════════════'));
+ console.log(bold('  CHANTER SafeCommit P1.0 — Review Report'));
+ console.log(bold('═══════════════════════════════════════════════════'));
+ console.log('');
+ console.log(`  Repo:     ${result.repoPath}`);
+ console.log(`  Branch:   ${result.branch}`);
+ console.log(`  HEAD:     ${result.headCommit}`);
+ console.log(`  Time:     ${result.timestamp}`);
+ console.log('');
+ console.log(`  VERDICT:  ${verdictColor(result.verdict)}`);
+ console.log(`  Reason:   ${result.verdictReason}`);
+ console.log('');
+ console.log(bold('───────────────────────────────────────────────────'));
+ console.log(`  Changed Files: ${result.changedFileCount}`);
+ console.log(`  Diff Check:    ${result.diffCheckPassed ? green('PASS') : red('FAIL')}`);
+ console.log(`  Risks:         ${result.risks.length}`);
+ console.log(`  Blocked Paths: ${result.blockedPaths.length}`);
+ console.log(`  Validation:    ${result.validationConfigured ? (result.validationPassed ? green('PASS') : red('FAIL')) : yellow('NOT CONFIGURED')}`);
+ console.log('');
+ if (result.blockers.length > 0) {
+ console.log(bold('  BLOCKERS:'));
+ for (const b of result.blockers) console.log(`    ${red('✖')} ${b}`);
+ console.log('');
+ }
+ if (result.warnings.length > 0) {
+ console.log(bold('  WARNINGS:'));
+ for (const w of result.warnings) console.log(`    ${yellow('⚠')} ${w}`);
+ console.log('');
+ }
+ console.log(bold('───────────────────────────────────────────────────'));
+ console.log(`  ${dim(result.recommendedNextAction)}`);
+ console.log('');
+}
+
+function printLegacyTerminalReport(result: Awaited<ReturnType<typeof review>>): void {
+ const { projectPath, timestamp, verdict, reportConsistency, risks, recommendedNextAction, evidenceConfidence, commitApproval } = result;
 
  const boxWidth = 70;
  const bold = (s: string) => `\x1b[1m${s}\x1b[0m`;
@@ -95,12 +206,9 @@ function printTerminalReport(result: Awaited<ReturnType<typeof review>>): void {
  const dim = (s: string) => `\x1b[2m${s}\x1b[0m`;
 
  const verdictColor = verdict === 'BLOCKED_UNSAFE_CHANGE'
- ? red
- : verdict === 'INSUFFICIENT_EVIDENCE' || verdict === 'NO_CHANGES_TO_REVIEW'
- ? yellow
- : cyan;
+ ? red : verdict === 'INSUFFICIENT_EVIDENCE' || verdict === 'NO_CHANGES_TO_REVIEW'
+ ? yellow : cyan;
 
- // -- HEADER --
  console.log(`\n${bold('\u250C' + '\u2500'.repeat(boxWidth) + '\u2510')}`);
  console.log(`${bold('\u2502')} CHANTER SafeCommit Lite v0.2${' '.repeat(boxWidth - 31)}${bold('\u2502')}`);
  console.log(`${bold('\u251C' + '\u2500'.repeat(boxWidth) + '\u2524')}`);
@@ -109,7 +217,6 @@ function printTerminalReport(result: Awaited<ReturnType<typeof review>>): void {
  console.log(`${bold('\u2502')} Verdict: ${verdictColor(verdict)}${' '.repeat(Math.max(0, boxWidth - 12 - verdict.length))}${bold('\u2502')}`);
  console.log(`${bold('\u2514' + '\u2500'.repeat(boxWidth) + '\u2518')}\n`);
 
- // -- 1. VERDICT --
  console.log(bold('1. VERDICT'));
  console.log(dim('\u2500'.repeat(60)));
  console.log(` Verdict: ${verdictColor(verdict)}`);
@@ -119,108 +226,14 @@ function printTerminalReport(result: Awaited<ReturnType<typeof review>>): void {
  console.log(` ${dim(evidenceConfidence.summary)}`);
  console.log('');
 
- // -- 2. SCOPE --
- console.log(bold('2. SCOPE'));
- console.log(dim('\u2500'.repeat(60)));
- console.log(` ${scope.message}`);
- if (scope.expected) console.log(` Expected: "${scope.expected}"`);
- if (scope.reported) console.log(` Reported: "${scope.reported}"`);
- console.log(` Match: ${scope.match ? green('YES') : red('NO')}`);
- console.log('');
-
- // -- 3. CHANGED FILES SUMMARY --
- console.log(bold('3. CHANGED FILES SUMMARY'));
- console.log(dim('\u2500'.repeat(60)));
- if (changedFiles.length === 0) {
- console.log(` ${yellow('No changed files detected')}`);
- } else {
- console.log(` ${changedFiles.length} file(s) changed:`);
- console.log(` Staged: ${changes.staged.length}; unstaged: ${changes.unstaged.length}; untracked: ${changes.untracked.length}`);
- for (const f of changedFiles) {
- console.log(` \u2022 ${f}`);
- }
- }
- console.log('');
-
- // -- 4. VALIDATION DETECTED / MISSING --
- console.log(bold('4. VALIDATION - DETECTED vs MISSING'));
- console.log(dim('\u2500'.repeat(60)));
-
- const passedCount = validation.passed.length;
- const failedCount = validation.failed.length;
- const missingCount = validation.missing.length;
- const total = validation.detected.length;
-
- console.log(` Detected: ${total} check(s) configured`);
- console.log(` Passed: ${green(String(passedCount))}/${total}`);
- console.log(` Failed: ${failedCount > 0 ? red(String(failedCount)) : '0'}/${total}`);
- console.log(` Missing: ${missingCount > 0 ? yellow(String(missingCount)) : '0'}/${total}`);
- console.log('');
-
- // Command results table
- const maxCmdLen = Math.max(...validation.detected.map((c) => c.length), 10);
- for (const check of checks) {
- const statusColor = check.status === 'PASS' ? green : check.status === 'INFO' ? cyan : check.status === 'FAIL' ? red : check.status === 'MISSING' ? yellow : red;
- const statusIcon = check.status === 'PASS' ? '\u2713' : check.status === 'INFO' ? '\u2022' : check.status === 'FAIL' ? '\u2717' : '\u003F';
- console.log(` ${check.command.padEnd(maxCmdLen + 2)} ${statusColor(statusIcon + ' ' + check.status.padEnd(7))}`);
- if (!check.success && check.details) {
- const errPart = check.details.match(/error=([^;]+)/);
- const stderrPart = check.details.match(/stderr=([^;]+)/);
- if (errPart) {
- console.log(` ${red('\u2192 spawn error:')} ${errPart[1].trim()}`);
- }
- if (stderrPart && !errPart) {
- const errText = stderrPart[1].trim();
- if (errText) {
- console.log(` ${red('\u2192 stderr:')} ${errText}`);
- }
- }
- }
- }
- console.log('');
-
- // -- 5. BLOCKERS, WARNINGS & RISK FINDINGS --
- console.log(bold('5. BLOCKERS, WARNINGS & RISK FINDINGS'));
- console.log(dim('\u2500'.repeat(60)));
- console.log(` Blockers: ${blockers.length > 0 ? red(String(blockers.length)) : green('0')}`);
- for (const blocker of blockers) console.log(` ${red('\u2022')} ${blocker}`);
- console.log(` Warnings: ${warnings.length > 0 ? yellow(String(warnings.length)) : green('0')}`);
- for (const warning of warnings) console.log(` ${yellow('\u2022')} ${warning}`);
- console.log('');
- if (risks.length === 0) {
- console.log(` ${green('No risks detected')}`);
- } else {
- const severeCount = risks.filter((r) => r.severity === 'severe').length;
- const moderateCount = risks.filter((r) => r.severity === 'moderate').length;
- console.log(` Total: ${risks.length} (${red(String(severeCount) + ' severe')}, ${yellow(String(moderateCount) + ' moderate')})`);
- console.log('');
+ if (risks.length > 0) {
  for (const risk of risks) {
  const sevColor = risk.severity === 'severe' ? red : risk.severity === 'moderate' ? yellow : cyan;
- console.log(` [${sevColor(risk.severity.toUpperCase())}] ${risk.category}`);
- console.log(` Message: ${risk.message}`);
- console.log(` Evidence: "${risk.evidence}"`);
- if (risk.explanation) {
- console.log(` Why risk: ${dim(risk.explanation)}`);
- }
- console.log('');
+ console.log(` [${sevColor(risk.severity.toUpperCase())}] ${risk.category}: ${risk.message}`);
  }
  }
 
- // -- 6. RECOMMENDED NEXT ACTION --
- console.log(bold('6. RECOMMENDED NEXT ACTION'));
- console.log(dim('\u2500'.repeat(60)));
- console.log(` ${recommendedNextAction}`);
- if (suggestedCommitMessage) {
- console.log(`\n Suggested commit: ${dim(suggestedCommitMessage)}`);
- }
- console.log('');
-
- // -- 7. COPY-PASTE COMMIT READINESS SUMMARY --
- console.log(bold('7. COPY-PASTE COMMIT READINESS SUMMARY'));
- console.log(dim('\u2500'.repeat(60)));
- console.log(dim(' (Copy the block below to share with ChatGPT, Operator, or review notes)'));
- console.log('');
- console.log(result.commitReadinessSummary.text);
+ console.log(`\n ${recommendedNextAction}`);
  console.log(` Commit approval: ${yellow(commitApproval)}`);
  console.log('');
 }
@@ -250,33 +263,13 @@ async function main(): Promise<void> {
  process.exit(1);
  }
 
- if (!parsed.report && !parsed.reportText) {
- console.error('Error: Either --report or --report-text is required');
- process.exit(1);
- }
-
  try {
- const result = await review({
- repo: parsed.repo,
- report: parsed.report,
- reportText: parsed.reportText,
- scope: parsed.scope,
- json: parsed.json,
- output: parsed.output,
- runValidation: parsed.runValidation,
- });
-
- if (parsed.json) {
- console.log(JSON.stringify(result, null, 2));
+ if (isLegacyMode(parsed)) {
+ await runLegacyReview(parsed);
  } else {
- printTerminalReport(result);
+ // P1.0: self-contained mode (no --report required)
+ await runP1Review(parsed);
  }
-
- process.exit(
- result.verdict === 'BLOCKED_UNSAFE_CHANGE' || result.verdict === 'INSUFFICIENT_EVIDENCE'
- ? 1
- : 0
- );
  } catch (err) {
  console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
  process.exit(1);
