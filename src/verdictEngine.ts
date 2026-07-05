@@ -8,7 +8,7 @@ import type {
   EvidenceConfidenceCheck,
 } from './types.js';
 import type { ParsedReport } from './reportParser.js';
-import { extractChangedFiles } from './changedFiles.js';
+import { extractChangeSummary } from './changedFiles.js';
 
 interface VerdictResult {
   verdict: Verdict;
@@ -32,7 +32,8 @@ export function computeVerdict(
   const needsReviewReasons: string[] = [];
   const validation = buildValidation(checks);
   const scope = buildScopeInfo(expectedScope, report);
-  const changedFiles = extractChangedFiles(checks);
+  const changes = extractChangeSummary(checks);
+  const changedFiles = changes.all;
 
   const addBlocker = (message: string): void => {
     if (!blockers.includes(message)) blockers.push(message);
@@ -77,6 +78,14 @@ export function computeVerdict(
     }
   }
 
+  const advisoryValidationCommands = ['npm run typecheck', 'npm test', 'npm run build'];
+  const advisoryValidationChecks = checks.filter((check) =>
+    advisoryValidationCommands.includes(check.command)
+  );
+  if (advisoryValidationChecks.length === 0) {
+    addWarning('Advisory package validation was not requested; no target package scripts were executed.');
+  }
+
   const claimChecks: Array<[boolean, string]> = [
     [report.mentionsTestsPassed, 'npm test'],
     [report.mentionsBuildPassed, 'npm run build'],
@@ -106,6 +115,18 @@ export function computeVerdict(
 
   if (changedFiles.length === 0) {
     addWarning('No changed files were detected; the implementation scope cannot be inspected.');
+  }
+
+  if (changes.protected.length > 0) {
+    addBlocker(`Protected paths require explicit human review: ${changes.protected.join(', ')}.`);
+  }
+
+  if (changes.generated.length > 0) {
+    addBlocker(`Generated or runtime artifacts require explicit human review: ${changes.generated.join(', ')}.`);
+  }
+
+  if (changes.untracked.length > 0) {
+    addWarning(`Untracked files require human inspection: ${changes.untracked.join(', ')}.`, false);
   }
 
   if (expectedScope && !report.scopeDescription) {
@@ -142,28 +163,9 @@ export function computeVerdict(
     addWarning('Report validation evidence is partial; include typecheck, test, and build outcomes.');
   }
 
-  if (report.mentionsHumanInspection === false) {
-    addWarning('Report does not state that a human inspected the diff or output.');
-  }
-
-  const requiredChecksPass = checks.every((check) => check.status === 'PASS');
-  const scopeEvidenceMatches = !expectedScope || scope.match;
-  const humanInspectionAddressed = report.mentionsHumanInspection !== false;
-  const commitEvidenceReady =
-    reportExists &&
-    validationPresent &&
-    validationSpecific &&
-    validationComplete &&
-    requiredChecksPass &&
-    scopeEvidenceMatches &&
-    outOfScopeFiles.length === 0 &&
-    humanInspectionAddressed;
-  const commitEvidenceHasNoBlockers = blockers.length === 0;
-  const justifiedCommitEvidence = commitEvidenceReady && commitEvidenceHasNoBlockers;
-
-  if (commitClaim === 'YES' && !justifiedCommitEvidence) {
-    addBlocker('Report claims commit readiness without complete, inspectable supporting evidence.');
-    reportConsistency = 'DISAGREE';
+  if (commitClaim === 'YES') {
+    addWarning('Report claims commit readiness, but SafeCommit is advisory and cannot grant commit approval.');
+    reportConsistency = 'UNCERTAIN';
   } else if (commitClaim === 'NO') {
     addWarning('Report recommends not committing; resolve the stated concern before proceeding.');
     reportConsistency = 'UNCERTAIN';
@@ -184,20 +186,18 @@ export function computeVerdict(
     validationComplete,
     mentionsHumanInspection: report.mentionsHumanInspection,
     commitClaim,
-    commitEvidenceReady: justifiedCommitEvidence,
+    commitEvidenceReady: false,
   });
 
   let verdict: Verdict;
   if (blockers.length > 0) {
-    verdict = 'BLOCKED';
+    verdict = 'BLOCKED_UNSAFE_CHANGE';
+  } else if (changedFiles.length === 0) {
+    verdict = 'NO_CHANGES_TO_REVIEW';
   } else if (needsReviewReasons.length > 0) {
-    verdict = 'NEEDS_REVIEW';
-  } else if (!expectedScope) {
-    verdict = 'SAFE_TO_REVIEW';
-  } else if (justifiedCommitEvidence && reportConsistency === 'AGREE') {
-    verdict = 'SAFE_TO_COMMIT';
+    verdict = 'INSUFFICIENT_EVIDENCE';
   } else {
-    verdict = 'SAFE_TO_REVIEW';
+    verdict = 'VALIDATION_PASSED_REVIEW_REQUIRED';
   }
 
   return {
@@ -272,23 +272,21 @@ function buildEvidenceConfidence(input: {
       criterion: 'HUMAN_INSPECTION',
       status: input.mentionsHumanInspection === undefined
         ? 'NOT_APPLICABLE'
-        : input.mentionsHumanInspection
-          ? 'PASS'
-          : 'WARN',
+        : 'WARN',
       message: input.mentionsHumanInspection === undefined
         ? 'Legacy parsed report did not expose a human-inspection field.'
         : input.mentionsHumanInspection
-          ? 'The report states that human inspection occurred.'
-          : 'The report does not state that human inspection occurred.',
+          ? 'The report claims human inspection, but no explicit human approval event is available.'
+          : 'No explicit human approval event is available.',
     },
     {
       criterion: 'COMMIT_JUSTIFICATION',
       status: input.commitEvidenceReady ? 'PASS' : input.commitClaim === 'YES' ? 'FAIL' : 'WARN',
       message: input.commitEvidenceReady
-        ? 'Available evidence justifies the tool commit recommendation.'
+        ? 'An explicit human approval event supports commit approval.'
         : input.commitClaim === 'YES'
-          ? 'The report commit claim is not justified by complete evidence.'
-          : 'Evidence is insufficient for a commit recommendation.',
+          ? 'The report commit claim cannot grant approval.'
+          : 'Commit approval is not granted by advisory evidence.',
     },
   ];
 

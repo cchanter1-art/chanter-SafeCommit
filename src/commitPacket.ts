@@ -9,6 +9,7 @@ import type {
  CommitReadinessSummary,
  EvidenceConfidence,
 } from './types.js';
+import { extractChangeSummary } from './changedFiles.js';
 
 export function buildCommitPacket(
  repoPath: string,
@@ -26,6 +27,7 @@ export function buildCommitPacket(
 ): CommitPacket {
  const timestamp = new Date().toISOString();
  const suggestedCommitMessage = generateCommitMessage(verdict, checks, changedFiles);
+ const changes = extractChangeSummary(checks);
 
  const commitReadinessSummary = buildCommitReadinessSummary(
  repoPath, verdict, checks, risks, missingEvidence,
@@ -43,7 +45,9 @@ export function buildCommitPacket(
  suggestedCommitMessage,
  reportConsistency,
  humanInspectionRequired: true,
- commitRecommendation: verdict === 'SAFE_TO_COMMIT' ? 'YES' : 'NO',
+ commitRecommendation: 'NO',
+ commitApproval: 'NOT_GRANTED',
+ changes,
  validation,
  scope,
  commitReadinessSummary,
@@ -93,7 +97,8 @@ function buildCommitReadinessSummary(
  riskSeverity,
  missingEvidence,
  humanInspectionRequired: true,
- commitRecommendation: verdict === 'SAFE_TO_COMMIT' ? ('YES' as const) : ('NO' as const),
+ commitRecommendation: 'NO' as const,
+ commitApproval: 'NOT_GRANTED' as const,
  reportConsistency,
  evidenceConfidence,
  blockers,
@@ -132,7 +137,7 @@ function buildCommitReadinessSummary(
  lines.push('');
  lines.push('--- RISKS ---');
  if (risks.length === 0) {
- lines.push('No risks detected.');
+ lines.push('No report-text risks detected. The diff still requires human review.');
  } else {
  lines.push(`Risks found: ${risks.length} (${riskSeverity})`);
  for (const r of risks) {
@@ -151,7 +156,7 @@ function buildCommitReadinessSummary(
  lines.push('');
  lines.push('--- MISSING EVIDENCE ---');
  if (missingEvidence.length === 0) {
- lines.push('None - all expected evidence is present.');
+ lines.push('No automated evidence gaps detected. Human review remains required.');
  } else {
  for (const me of missingEvidence) {
  lines.push(` - ${me}`);
@@ -160,42 +165,16 @@ function buildCommitReadinessSummary(
  lines.push('');
  lines.push('--- DECISION ---');
  lines.push(`Human inspection required: YES`);
- lines.push(`Commit recommendation: ${verdict === 'SAFE_TO_COMMIT' ? 'YES' : 'NO'}`);
+ lines.push('Commit recommendation: NO');
+ lines.push('COMMIT APPROVAL: NOT_GRANTED');
  lines.push('');
  lines.push(sep);
 
  return { text: lines.join('\n'), fields };
 }
 
-function generateCommitMessage(verdict: Verdict, _checks: CheckResult[], changedFiles: string[]): string | undefined {
- if (verdict === 'BLOCKED') return undefined;
-
- const fileCount = changedFiles.length;
- if (fileCount === 0) return undefined;
-
- const prefix = verdict === 'SAFE_TO_COMMIT' ? 'feat:' : 'wip:';
- const scope = inferScope(changedFiles);
- const summary = changedFiles.length === 1
- ? `update ${changedFiles[0].replace(/\//g, '-')}`
- : `update ${fileCount} files`;
-
- return `${prefix}${scope ? `(${scope})` : ''} ${summary}`;
-}
-
-function inferScope(files: string[]): string | undefined {
- const dirs = files
- .map((f) => f.split('/')[0])
- .filter((d) => d && !d.startsWith('.'));
-
- if (dirs.length === 0) return undefined;
-
- // Find most common directory
- const counts = new Map<string, number>();
- for (const d of dirs) {
- counts.set(d, (counts.get(d) || 0) + 1);
- }
- const sorted = Array.from(counts.entries()).sort((a, b) => b[1] - a[1]);
- return sorted[0]?.[0];
+function generateCommitMessage(_verdict: Verdict, _checks: CheckResult[], _changedFiles: string[]): string | undefined {
+ return undefined;
 }
 
 function legacyEvidenceConfidence(): EvidenceConfidence {
@@ -221,18 +200,18 @@ export function buildReviewResult(
 
  const recommendedNextAction = (() => {
  switch (verdict) {
- case 'BLOCKED':
+ case 'BLOCKED_UNSAFE_CHANGE':
  return commitPacket.blockers.length > 0
  ? `Do not commit. Resolve: ${commitPacket.blockers[0]}`
  : 'Do not commit. Fix failing checks and severe risks before proceeding.';
- case 'NEEDS_REVIEW':
+ case 'INSUFFICIENT_EVIDENCE':
  return commitPacket.warnings.length > 0
  ? `Clarify or verify: ${commitPacket.warnings[0]}`
  : 'Review missing evidence and scope mismatch before proceeding.';
- case 'SAFE_TO_REVIEW':
- return 'All checks pass, but human visual inspection is still required before committing.';
- case 'SAFE_TO_COMMIT':
- return 'All checks pass and report is consistent. Human should still inspect before committing.';
+ case 'VALIDATION_PASSED_REVIEW_REQUIRED':
+ return 'Advisory validation passed. Human diff review and explicit approval are still required.';
+ case 'NO_CHANGES_TO_REVIEW':
+ return 'No changes were detected. There is nothing to approve or commit.';
  }
  })();
 
@@ -254,5 +233,7 @@ export function buildReviewResult(
  evidenceConfidence: commitPacket.evidenceConfidence,
  blockers: commitPacket.blockers,
  warnings: commitPacket.warnings,
+ commitApproval: commitPacket.commitApproval,
+ changes: commitPacket.changes,
  };
 }

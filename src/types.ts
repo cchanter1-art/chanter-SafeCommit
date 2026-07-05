@@ -10,8 +10,11 @@ export interface CommandResult {
 export interface CheckResult {
   command: string;
   success: boolean;
-  status: 'PASS' | 'FAIL' | 'MISSING' | 'ERROR' | 'UNKNOWN';
+  status: 'PASS' | 'FAIL' | 'MISSING' | 'ERROR' | 'UNKNOWN' | 'INFO';
   details: string;
+  /** Complete command output retained for evidence parsing. `details` may be truncated for display. */
+  stdout?: string;
+  stderr?: string;
 }
 
 export interface ReportClaim {
@@ -28,7 +31,20 @@ export interface RiskFinding {
   explanation?: string;
 }
 
-export type Verdict = 'BLOCKED' | 'NEEDS_REVIEW' | 'SAFE_TO_REVIEW' | 'SAFE_TO_COMMIT';
+export type Verdict =
+  | 'BLOCKED_UNSAFE_CHANGE'
+  | 'INSUFFICIENT_EVIDENCE'
+  | 'VALIDATION_PASSED_REVIEW_REQUIRED'
+  | 'NO_CHANGES_TO_REVIEW';
+
+export interface ChangeSummary {
+  staged: string[];
+  unstaged: string[];
+  untracked: string[];
+  all: string[];
+  protected: string[];
+  generated: string[];
+}
 
 /** Structured validation breakdown for terminal + JSON output */
 export interface ValidationSection {
@@ -86,7 +102,8 @@ export interface CommitReadinessSummary {
     riskSeverity: string;
     missingEvidence: string[];
     humanInspectionRequired: boolean;
-    commitRecommendation: 'YES' | 'NO';
+    commitRecommendation: 'NO';
+    commitApproval: 'NOT_GRANTED';
     reportConsistency: 'AGREE' | 'DISAGREE' | 'UNCERTAIN';
     evidenceConfidence: EvidenceConfidence;
     blockers: string[];
@@ -105,7 +122,9 @@ export interface CommitPacket {
   suggestedCommitMessage?: string;
   reportConsistency: 'AGREE' | 'DISAGREE' | 'UNCERTAIN';
   humanInspectionRequired: boolean;
-  commitRecommendation: 'YES' | 'NO';
+  commitRecommendation: 'NO';
+  commitApproval: 'NOT_GRANTED';
+  changes: ChangeSummary;
   /** P0.2: structured validation breakdown */
   validation: ValidationSection;
   /** P0.2: scope tracking */
@@ -127,6 +146,8 @@ export interface ReviewOptions {
   scope?: string;
   json?: boolean;
   output?: string;
+  /** Explicit opt-in for target package scripts. Results are advisory and never grant approval. */
+  runValidation?: boolean;
 }
 
 export interface ReviewResult {
@@ -153,4 +174,6 @@ export interface ReviewResult {
   blockers: string[];
   /** P0.3: non-blocking evidence gaps requiring review */
   warnings: string[];
+  commitApproval: 'NOT_GRANTED';
+  changes: ChangeSummary;
 }

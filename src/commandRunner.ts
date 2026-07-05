@@ -4,13 +4,26 @@ import { existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import type { CommandResult, CheckResult } from './types.js';
 
-export const ALLOWED_COMMANDS = [
+export const REVIEW_COMMANDS = [
   'git status --short',
+  'git ls-files --others --exclude-standard',
+  'git diff --cached --name-status',
+  'git diff --name-status',
+  'git diff --cached --stat',
   'git diff --stat',
+  'git diff --cached --check',
   'git diff --check',
+] as const;
+
+export const ADVISORY_VALIDATION_COMMANDS = [
   'npm run typecheck',
   'npm test',
   'npm run build',
+] as const;
+
+export const ALLOWED_COMMANDS = [
+  ...REVIEW_COMMANDS,
+  ...ADVISORY_VALIDATION_COMMANDS,
 ] as const;
 
 export type AllowedCommand = (typeof ALLOWED_COMMANDS)[number];
@@ -163,17 +176,25 @@ export async function runCommand(
   });
 }
 
-export async function runAllCommands(repoPath: string): Promise<CheckResult[]> {
+export async function runAllCommands(
+  repoPath: string,
+  options: { runValidation?: boolean } = {}
+): Promise<CheckResult[]> {
   const results: CheckResult[] = [];
+  const commands: readonly AllowedCommand[] = options.runValidation
+    ? ALLOWED_COMMANDS
+    : REVIEW_COMMANDS;
 
-  for (const cmd of ALLOWED_COMMANDS) {
+  for (const cmd of commands) {
     const result = await runCommand(cmd, repoPath);
     const status = determineStatus(cmd, result);
     results.push({
       command: cmd,
-      success: status === 'PASS',
+      success: status === 'PASS' || status === 'INFO',
       status,
       details: formatDetails(result),
+      stdout: result.stdout,
+      stderr: result.stderr,
     });
   }
 
@@ -185,9 +206,13 @@ function determineStatus(cmd: AllowedCommand, result: CommandResult): CheckResul
 
   switch (cmd) {
     case 'git status --short':
-      return result.exitCode === 0 ? 'PASS' : 'FAIL';
+    case 'git ls-files --others --exclude-standard':
+    case 'git diff --cached --name-status':
+    case 'git diff --name-status':
+    case 'git diff --cached --stat':
     case 'git diff --stat':
-      return result.exitCode === 0 ? 'PASS' : 'FAIL';
+      return result.exitCode === 0 ? 'INFO' : 'FAIL';
+    case 'git diff --cached --check':
     case 'git diff --check':
       // git diff --check exits 0 if no whitespace errors, non-zero if errors found
       return result.exitCode === 0 ? 'PASS' : 'FAIL';

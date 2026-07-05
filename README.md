@@ -1,10 +1,10 @@
 # CHANTER SafeCommit Lite v0.2
 
-Local developer utility to verify AI-agent implementation reports before committing code.
+Local advisory utility for reviewing repository changes and validation evidence. It never grants commit approval.
 
 ## Purpose
 
-SafeCommit Lite runs a whitelist of safe terminal review checks inside a target repository, compares the actual results against an agent report, detects risk signals, and outputs a final commit safety verdict with a copy-paste readiness summary.
+SafeCommit Lite inspects staged, unstaged, and untracked file evidence, compares optional validation results with an agent report, and produces a human-review summary. Validation success is not commit approval, and SafeCommit does not execute commits.
 
 ## Installation
 
@@ -34,18 +34,17 @@ node dist\src\cli.js review \
   --scope "add user auth module"
 ```
 
-### JSON output
+### JSON output to stdout
 
 ```bash
 node dist\src\cli.js review \
   --repo "../my-project" \
   --report "./agent-report.txt" \
   --scope "add auth" \
-  --json \
-  --output "./review-result.json"
+  --json
 ```
 
-### Example: Clean report (expected SAFE_TO_COMMIT)
+### Example: Advisory validation (expected VALIDATION_PASSED_REVIEW_REQUIRED)
 
 Create `agent-report.txt`:
 ```
@@ -62,10 +61,10 @@ Scope: add user auth module.
 
 Run:
 ```bash
-node dist\src\cli.js review --repo "." --report "./agent-report.txt" --scope "add user auth"
+node dist\src\cli.js review --repo "." --report "./agent-report.txt" --scope "add user auth" --run-validation
 ```
 
-### Example: Bad report (expected BLOCKED)
+### Example: Bad report (expected BLOCKED_UNSAFE_CHANGE)
 
 Create `bad-report.txt`:
 ```
@@ -81,7 +80,7 @@ node dist\src\cli.js review --repo "." --report "./bad-report.txt"
 
 Example output:
 ```
-FINAL VERDICT:        BLOCKED
+FINAL VERDICT:        BLOCKED_UNSAFE_CHANGE
 Human inspection required: YES
 Commit recommendation:     NO
 
@@ -93,22 +92,22 @@ Risks found: 3 (3 severe)
 
 ## Output Sections (Terminal Report)
 
-1. **Verdict** — Final safety determination (BLOCKED / NEEDS_REVIEW / SAFE_TO_REVIEW / SAFE_TO_COMMIT)
-2. **Scope** — Expected vs reported scope comparison with match status
-3. **Changed Files Summary** — List of files modified in working tree
-4. **Validation Detected/Missing** — Structured breakdown of detected checks, passed, failed, missing
-5. **Risk Findings** — Security risks with severity, evidence, and explanations
-6. **Recommended Next Action** — Human-readable guidance
-7. **Copy-Paste Commit Readiness Summary** — Formatted block for ChatGPT, Operator, or review notes
+1. **Verdict** â€” Advisory review state; never commit approval
+2. **Scope** â€” Expected vs reported scope comparison with match status
+3. **Changed Files Summary** â€” List of files modified in working tree
+4. **Validation Detected/Missing** â€” Structured breakdown of detected checks, passed, failed, missing
+5. **Risk Findings** â€” Security risks with severity, evidence, and explanations
+6. **Recommended Next Action** â€” Human-readable guidance
+7. **Copy-Paste Commit Readiness Summary** â€” Formatted block for ChatGPT, Operator, or review notes
 
 ## Verdicts
 
 | Verdict | Meaning |
 |---------|---------|
-| `BLOCKED` | Do not commit. Fix failing checks and severe risks first. |
-| `NEEDS_REVIEW` | Missing information or unclear scope. Manual review required. |
-| `SAFE_TO_REVIEW` | Checks pass but human visual inspection still recommended. |
-| `SAFE_TO_COMMIT` | All checks pass and report is consistent. Human should still inspect. |
+| `BLOCKED_UNSAFE_CHANGE` | Unsafe evidence or failing validation requires resolution and human review. |
+| `INSUFFICIENT_EVIDENCE` | Missing or unverifiable evidence requires human review. |
+| `VALIDATION_PASSED_REVIEW_REQUIRED` | Advisory validation passed; human review is still mandatory. |
+| `NO_CHANGES_TO_REVIEW` | No changes were detected; nothing is approved. |
 
 ## Commit Readiness Summary
 
@@ -123,44 +122,49 @@ The copy-paste readiness summary block includes:
 - Risks found with severity breakdown
 - Missing evidence list
 - Human inspection required (always YES)
-- Commit recommendation (YES only for SAFE_TO_COMMIT)
+- Commit recommendation (always `NO` in advisory mode)
+- Commit approval (always `NOT_GRANTED`)
 
 ## Terminal Checks
 
-The tool runs these whitelisted commands inside the target repo:
+By default the tool runs only read-only Git evidence commands inside the target repo:
 
-1. `git status --short` — Working tree status
-2. `git diff --stat` — Changed files summary
-3. `git diff --check` — Whitespace error check
-4. `npm run typecheck` — TypeScript/type checking
-5. `npm test` — Test suite
-6. `npm run build` — Build compilation
+1. `git status --short` â€” Working tree status
+2. `git ls-files --others --exclude-standard` â€” Complete untracked file list
+3. `git diff --cached --name-status` â€” Staged file list
+4. `git diff --name-status` â€” Unstaged file list
+5. `git diff --cached --stat` â€” Staged summary
+6. `git diff --stat` â€” Unstaged summary
+7. `git diff --cached --check` â€” Staged whitespace check
+8. `git diff --check` â€” Unstaged whitespace check
+
+`--run-validation` explicitly opts into `npm run typecheck`, `npm test`, and `npm run build`. These are arbitrary target-repository package scripts, may mutate the target workspace, and are advisory evidence only. They never grant commit approval.
 
 ## JSON Output Fields (v0.2)
 
 In addition to existing fields (verdict, checks, changedFiles, risks, etc.), v0.2 adds:
 
-- `validation` — Structured object with `detected`, `passed`, `failed`, `missing` arrays
-- `scope` — Object with `expected`, `reported`, `match`, `message`
-- `commitReadinessSummary` — Object with formatted `text` block and structured `fields`
+- `validation` â€” Structured object with `detected`, `passed`, `failed`, `missing` arrays
+- `scope` â€” Object with `expected`, `reported`, `match`, `message`
+- `commitReadinessSummary` â€” Object with formatted `text` block and structured `fields`
 
 ## Safety Constraints
 
-- No auto-commit, no git push, no deploy
-- No arbitrary shell commands — whitelist only
-- No command execution outside the selected repo
-- No destructive commands
-- No file writes inside the target repo
+- No commit, push, deploy, clean, delete, or history-rewrite commands
+- No package scripts by default
+- No SafeCommit output-file writes; JSON is emitted to stdout
+- Protected and generated paths are blocked for explicit human review
+- Package scripts execute only with `--run-validation` and must be reviewed separately for side effects
 - No external network calls
 - No auth/session/token handling
-- No Operator integration in this phase
+- No Operator integration
 - No web UI, no desktop UI, no background worker
 
 ## Development
 
 ```bash
 npm run typecheck  # TypeScript type checking
-npm test           # Run tests (41 tests: 33 unit + 8 P0.2 integration)
+npm test           # Run the compiled test suite after a deliberate build
 npm run build      # Compile TypeScript
 ```
 

@@ -1,22 +1,24 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert';
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { execSync } from 'node:child_process';
-import { validateRepo, runCommand, ALLOWED_COMMANDS } from '../src/commandRunner.js';
+import {
+  validateRepo,
+  runCommand,
+  runAllCommands,
+  ALLOWED_COMMANDS,
+  REVIEW_COMMANDS,
+} from '../src/commandRunner.js';
 
-const TMP_DIR = join(process.cwd(), 'tmp-test-repo');
+let TMP_DIR = '';
 
 describe('commandRunner', () => {
   before(async () => {
-    await rm(TMP_DIR, { recursive: true, force: true });
-    await mkdir(TMP_DIR, { recursive: true });
+    TMP_DIR = await mkdtemp(join(tmpdir(), 'safecommit-test-'));
     execSync('git init', { cwd: TMP_DIR });
-    execSync('git config user.email "test@test.com"', { cwd: TMP_DIR });
-    execSync('git config user.name "Test"', { cwd: TMP_DIR });
     await writeFile(join(TMP_DIR, 'README.md'), '# Test\n');
-    execSync('git add .', { cwd: TMP_DIR });
-    execSync('git commit -m "init"', { cwd: TMP_DIR });
   });
 
   after(async () => {
@@ -62,7 +64,12 @@ describe('commandRunner', () => {
   it('whitelist contains only allowed commands', () => {
     assert.deepStrictEqual(ALLOWED_COMMANDS, [
       'git status --short',
+      'git ls-files --others --exclude-standard',
+      'git diff --cached --name-status',
+      'git diff --name-status',
+      'git diff --cached --stat',
       'git diff --stat',
+      'git diff --cached --check',
       'git diff --check',
       'npm run typecheck',
       'npm test',
@@ -74,5 +81,16 @@ describe('commandRunner', () => {
     const result = await runCommand('git status --short', TMP_DIR);
     assert.ok(typeof result.stdout === 'string');
     assert.ok(typeof result.stderr === 'string');
+  });
+
+  it('default review inspects staged and unstaged evidence without package scripts', async () => {
+    execSync('git add README.md', { cwd: TMP_DIR });
+    await writeFile(join(TMP_DIR, 'README.md'), '# Test\nChanged after staging\n');
+
+    const results = await runAllCommands(TMP_DIR);
+    assert.deepStrictEqual(results.map((result) => result.command), [...REVIEW_COMMANDS]);
+    assert.ok(results.find((result) => result.command === 'git diff --cached --name-status')?.stdout?.includes('README.md'));
+    assert.ok(results.find((result) => result.command === 'git diff --name-status')?.stdout?.includes('README.md'));
+    assert.ok(!results.some((result) => result.command.startsWith('npm ')));
   });
 });

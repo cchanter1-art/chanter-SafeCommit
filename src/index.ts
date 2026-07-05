@@ -8,7 +8,11 @@ import { buildCommitPacket, buildReviewResult } from './commitPacket.js';
 import { extractChangedFiles } from './changedFiles.js';
 
 export async function review(options: ReviewOptions): Promise<ReviewResult> {
-  const { repo, report: reportPath, reportText, scope, json: _json, output } = options;
+  const { repo, report: reportPath, reportText, scope, json: _json, output, runValidation } = options;
+
+  if (output) {
+    throw new Error('File output is disabled in advisory review mode. Use stdout redirection outside SafeCommit if needed.');
+  }
 
   // Validate repo
   const repoValidation = await validateRepo(repo);
@@ -31,7 +35,7 @@ export async function review(options: ReviewOptions): Promise<ReviewResult> {
   }
 
   // Run terminal checks
-  const checks = await runAllCommands(repo);
+  const checks = await runAllCommands(repo, { runValidation });
 
   // Parse report
   const parsedReport = parseReport(reportContent);
@@ -67,11 +71,6 @@ export async function review(options: ReviewOptions): Promise<ReviewResult> {
     repo, verdict, checks, reportConsistency, changedFiles,
     risks, missingEvidence, commitPacket
   );
-
-  // Write output if requested
-  if (output) {
-    await fs.writeFile(output, JSON.stringify(result, null, 2), 'utf-8');
-  }
 
   return result;
 }

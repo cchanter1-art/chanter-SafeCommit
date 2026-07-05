@@ -40,7 +40,7 @@ Human inspection: reviewed the diff and output.
 `;
 
 describe('P0.3 evidence confidence and blocker hardening', () => {
-  it('returns SAFE_TO_COMMIT for matching scope with specific validation and human inspection', () => {
+  it('never grants approval for matching scope and passing validation', () => {
     const result = computeVerdict(
       allPassChecks(),
       parseReport(CLEAN_REPORT),
@@ -48,7 +48,7 @@ describe('P0.3 evidence confidence and blocker hardening', () => {
       'evidence confidence hardening'
     );
 
-    assert.strictEqual(result.verdict, 'SAFE_TO_COMMIT');
+    assert.strictEqual(result.verdict, 'VALIDATION_PASSED_REVIEW_REQUIRED');
     assert.strictEqual(result.evidenceConfidence.level, 'HIGH');
     assert.strictEqual(result.blockers.length, 0);
     assert.strictEqual(result.warnings.length, 0);
@@ -62,13 +62,13 @@ Added shell execution, an external API, and approval bypass behavior.
     const risks = scanRisks(report.rawText);
     const result = computeVerdict(allPassChecks(), report, risks, 'evidence confidence hardening');
 
-    assert.strictEqual(result.verdict, 'BLOCKED');
+    assert.strictEqual(result.verdict, 'BLOCKED_UNSAFE_CHANGE');
     assert.ok(result.blockers.some((blocker) => blocker.includes('SHELL_EXECUTION')));
     assert.ok(result.blockers.some((blocker) => blocker.includes('EXTERNAL_API')));
     assert.ok(result.blockers.some((blocker) => blocker.includes('APPROVAL_BYPASS')));
   });
 
-  it('returns NEEDS_REVIEW when report validation evidence is missing without a commit claim', () => {
+  it('returns insufficient evidence when report validation evidence is missing', () => {
     const report = parseReport(`
 Scope: evidence confidence hardening
 Files changed:
@@ -78,12 +78,12 @@ Implementation updated the requested evidence model and blocker messages.
 `);
     const result = computeVerdict(allPassChecks(), report, [], 'evidence confidence hardening');
 
-    assert.strictEqual(result.verdict, 'NEEDS_REVIEW');
+    assert.strictEqual(result.verdict, 'INSUFFICIENT_EVIDENCE');
     assert.strictEqual(result.blockers.length, 0);
     assert.ok(result.warnings.some((warning) => warning.includes('validation evidence')));
   });
 
-  it('returns NEEDS_REVIEW for partial validation evidence', () => {
+  it('returns insufficient evidence for partial validation evidence', () => {
     const report = parseReport(`
 Scope: evidence confidence hardening
 Files changed:
@@ -93,17 +93,17 @@ Human inspection: reviewed the diff and output.
 `);
     const result = computeVerdict(allPassChecks(), report, [], 'evidence confidence hardening');
 
-    assert.strictEqual(result.verdict, 'NEEDS_REVIEW');
+    assert.strictEqual(result.verdict, 'INSUFFICIENT_EVIDENCE');
     assert.ok(result.warnings.some((warning) => warning.includes('partial')));
   });
 
-  it('returns NEEDS_REVIEW when only the human-inspection statement is missing', () => {
+  it('still requires human review when the report claims no human inspection', () => {
     const report = parseReport(CLEAN_REPORT.replace('Human inspection: reviewed the diff and output.', ''));
     const result = computeVerdict(allPassChecks(), report, [], 'evidence confidence hardening');
 
-    assert.strictEqual(result.verdict, 'NEEDS_REVIEW');
+    assert.strictEqual(result.verdict, 'VALIDATION_PASSED_REVIEW_REQUIRED');
     assert.strictEqual(result.blockers.length, 0);
-    assert.ok(result.warnings.some((warning) => warning.includes('human inspected')));
+    assert.ok(result.evidenceConfidence.checks.some((check) => check.criterion === 'HUMAN_INSPECTION' && check.status !== 'PASS'));
   });
 
   it('blocks a commit-readiness claim without inspectable validation evidence', () => {
@@ -115,7 +115,7 @@ Safe to commit.
 `);
     const result = computeVerdict(allPassChecks(), report, [], 'evidence confidence hardening');
 
-    assert.strictEqual(result.verdict, 'BLOCKED');
+    assert.strictEqual(result.verdict, 'BLOCKED_UNSAFE_CHANGE');
     assert.ok(result.blockers.some((blocker) => blocker.includes('commit-readiness claim')));
     assert.strictEqual(result.evidenceConfidence.level, 'LOW');
   });
@@ -129,14 +129,14 @@ Safe to commit.
       'evidence confidence hardening'
     );
 
-    assert.strictEqual(result.verdict, 'BLOCKED');
+    assert.strictEqual(result.verdict, 'BLOCKED_UNSAFE_CHANGE');
     assert.ok(result.blockers.some((blocker) => blocker.includes('src/unreported.ts')));
   });
 
   it('blocks an empty report', () => {
     const result = computeVerdict(allPassChecks(), parseReport('   '), [], 'evidence confidence hardening');
 
-    assert.strictEqual(result.verdict, 'BLOCKED');
+    assert.strictEqual(result.verdict, 'BLOCKED_UNSAFE_CHANGE');
     assert.ok(result.blockers.some((blocker) => blocker.includes('missing or empty')));
   });
 

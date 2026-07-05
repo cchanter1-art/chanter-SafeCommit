@@ -54,7 +54,7 @@ describe('P0.2 Integration Tests', () => {
       const risks: RiskFinding[] = [];
       const missingEvidence: string[] = [];
       const changedFiles = ['src/index.ts', 'src/auth.ts'];
-      const verdict = 'SAFE_TO_COMMIT' as const;
+      const verdict = 'VALIDATION_PASSED_REVIEW_REQUIRED' as const;
 
       const packet = buildCommitPacket(
         '/test/repo', verdict, checks, risks, missingEvidence,
@@ -69,7 +69,7 @@ describe('P0.2 Integration Tests', () => {
       // Check all required sections in the text
       const text = packet.commitReadinessSummary.text;
       assert.ok(text.includes('FINAL VERDICT'), 'should include FINAL VERDICT');
-      assert.ok(text.includes('SAFE_TO_COMMIT'), 'should include the verdict value');
+      assert.ok(text.includes('VALIDATION_PASSED_REVIEW_REQUIRED'), 'should include the verdict value');
       assert.ok(text.includes('REPO'), 'should include REPO');
       assert.ok(text.includes('SCOPE'), 'should include SCOPE');
       assert.ok(text.includes('VALIDATION'), 'should include VALIDATION section');
@@ -83,8 +83,9 @@ describe('P0.2 Integration Tests', () => {
 
       // Check fields object
       assert.ok(packet.commitReadinessSummary.fields, 'should have fields');
-      assert.strictEqual(packet.commitReadinessSummary.fields.verdict, 'SAFE_TO_COMMIT');
-      assert.strictEqual(packet.commitReadinessSummary.fields.commitRecommendation, 'YES');
+      assert.strictEqual(packet.commitReadinessSummary.fields.verdict, 'VALIDATION_PASSED_REVIEW_REQUIRED');
+      assert.strictEqual(packet.commitReadinessSummary.fields.commitRecommendation, 'NO');
+      assert.strictEqual(packet.commitReadinessSummary.fields.commitApproval, 'NOT_GRANTED');
       assert.strictEqual(packet.commitReadinessSummary.fields.humanInspectionRequired, true);
     });
 
@@ -97,19 +98,19 @@ describe('P0.2 Integration Tests', () => {
       const changedFiles = ['src/index.ts'];
 
       const packet = buildCommitPacket(
-        '/test/repo', 'SAFE_TO_REVIEW', checks, risks, missingEvidence,
+        '/test/repo', 'VALIDATION_PASSED_REVIEW_REQUIRED', checks, risks, missingEvidence,
         'AGREE', changedFiles, validation, scope
       );
 
       const text = packet.commitReadinessSummary.text;
-      assert.ok(text.includes('SAFE_TO_REVIEW'), 'should include verdict');
+      assert.ok(text.includes('VALIDATION_PASSED_REVIEW_REQUIRED'), 'should include verdict');
       assert.ok(text.includes('/test/repo'), 'should include repo path');
       assert.ok(text.includes('src/index.ts'), 'should include changed file');
       assert.ok(text.includes('6 / 6'), 'should show checks passed count'); // 6 pass / 6 total
 
       // Fields should match
       const fields = packet.commitReadinessSummary.fields;
-      assert.strictEqual(fields.verdict, 'SAFE_TO_REVIEW');
+      assert.strictEqual(fields.verdict, 'VALIDATION_PASSED_REVIEW_REQUIRED');
       assert.strictEqual(fields.repoPath, '/test/repo');
       assert.strictEqual(fields.checksPassed, 6);
       assert.strictEqual(fields.checksFailed, 0);
@@ -117,32 +118,33 @@ describe('P0.2 Integration Tests', () => {
       assert.strictEqual(fields.risksFound, 0);
     });
 
-    it('3. SAFE_TO_COMMIT still requires human inspection', () => {
+    it('3. passing validation never grants commit approval', () => {
       const checks = allPassChecks();
       const validation = makeValidation();
       const scope = makeScope();
 
       const packet = buildCommitPacket(
-        '/test/repo', 'SAFE_TO_COMMIT', checks, [], [], 'AGREE', ['src/a.ts'], validation, scope
+        '/test/repo', 'VALIDATION_PASSED_REVIEW_REQUIRED', checks, [], [], 'AGREE', ['src/a.ts'], validation, scope
       );
 
       assert.strictEqual(packet.humanInspectionRequired, true, 'human inspection must always be required');
-      assert.strictEqual(packet.commitRecommendation, 'YES', 'SAFE_TO_COMMIT should recommend YES');
+      assert.strictEqual(packet.commitRecommendation, 'NO');
+      assert.strictEqual(packet.commitApproval, 'NOT_GRANTED');
     });
 
-    it('4. BLOCKED gives commit recommendation NO', () => {
+    it('4. blocked changes give commit recommendation NO', () => {
       const checks = allPassChecks();
       const validation = makeValidation();
       const scope = makeScope();
 
       const packet = buildCommitPacket(
-        '/test/repo', 'BLOCKED', checks, [], ['fix this'], 'DISAGREE', [], validation, scope
+        '/test/repo', 'BLOCKED_UNSAFE_CHANGE', checks, [], ['fix this'], 'DISAGREE', [], validation, scope
       );
 
-      assert.strictEqual(packet.commitRecommendation, 'NO', 'BLOCKED should recommend NO');
+      assert.strictEqual(packet.commitRecommendation, 'NO', 'blocked changes should recommend NO');
       assert.strictEqual(packet.humanInspectionRequired, true);
       assert.ok(packet.commitReadinessSummary.text.includes('NO'), 'summary should say NO');
-      assert.ok(!packet.suggestedCommitMessage, 'no suggested commit message when BLOCKED');
+      assert.ok(!packet.suggestedCommitMessage, 'no suggested commit message in advisory mode');
     });
 
     it('5. missing validation evidence is clearly listed', () => {
@@ -186,12 +188,12 @@ describe('P0.2 Integration Tests', () => {
       const missingEvidence: string[] = [];
 
       const packet = buildCommitPacket(
-        '/test/repo', 'SAFE_TO_COMMIT', checks, risks, missingEvidence,
+        '/test/repo', 'VALIDATION_PASSED_REVIEW_REQUIRED', checks, risks, missingEvidence,
         'AGREE', ['src/index.ts'], validation, scope
       );
 
       const result = buildReviewResult(
-        '/test/repo', 'SAFE_TO_COMMIT', checks, 'AGREE',
+        '/test/repo', 'VALIDATION_PASSED_REVIEW_REQUIRED', checks, 'AGREE',
         ['src/index.ts'], risks, missingEvidence, packet
       );
 
@@ -222,7 +224,7 @@ describe('P0.2 Integration Tests', () => {
       assert.ok(result.commitPacket);
     });
 
-    it('8. Existing CLI behavior remains compatible — verdict engine returns same verdict types', () => {
+    it('8. verdict engine returns advisory-only verdict types', () => {
       const checks = allPassChecks();
       const report = parseReport('All tests passed. npm run build passed. npm run typecheck passed.');
       const risks: RiskFinding[] = [];
@@ -230,8 +232,14 @@ describe('P0.2 Integration Tests', () => {
       const result = computeVerdict(checks, report, risks, 'add auth');
 
       // Verdict type must still be valid
-      const validVerdicts = ['BLOCKED', 'NEEDS_REVIEW', 'SAFE_TO_REVIEW', 'SAFE_TO_COMMIT'];
+      const validVerdicts = [
+        'BLOCKED_UNSAFE_CHANGE',
+        'INSUFFICIENT_EVIDENCE',
+        'VALIDATION_PASSED_REVIEW_REQUIRED',
+        'NO_CHANGES_TO_REVIEW',
+      ];
       assert.ok(validVerdicts.includes(result.verdict), 'verdict must be a known type');
+      assert.ok(!result.verdict.includes('SAFE_TO_COMMIT'));
 
       // NEW: should now also return validation and scope
       assert.ok(result.validation, 'should have validation in P0.2');

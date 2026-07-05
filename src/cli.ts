@@ -6,8 +6,8 @@ function printUsage(): void {
 CHANTER SafeCommit Lite v0.2
 
 Usage:
- safecommit review --repo "<path-to-target-repo>" --report "<path-to-agent-report.txt>" [--scope "<expected-scope>"] [--json] [--output "<path>"]
- safecommit review --repo "<path-to-target-repo>" --report-text "<pasted report text>" [--scope "<expected-scope>"] [--json] [--output "<path>"]
+ safecommit review --repo "<path-to-target-repo>" --report "<path-to-agent-report.txt>" [--scope "<expected-scope>"] [--json] [--run-validation]
+ safecommit review --repo "<path-to-target-repo>" --report-text "<pasted report text>" [--scope "<expected-scope>"] [--json] [--run-validation]
 
 Options:
  --repo Path to the target git repository (required)
@@ -15,14 +15,15 @@ Options:
  --report-text Agent report text (alternative to --report)
  --scope Optional expected scope description
  --json Output JSON instead of formatted text
- --output Write output to file path
+ --run-validation Explicitly run target npm validation scripts (advisory; may mutate)
+ --output Disabled in advisory mode; SafeCommit does not write review files
  --help Show this help message
 
-Verdicts:
- BLOCKED Do not commit \u2014 fix issues first
- NEEDS_REVIEW Missing information or unclear \u2014 manual review required
- SAFE_TO_REVIEW All checks pass but human inspection still recommended
- SAFE_TO_COMMIT All checks pass and consistent \u2014 human should still inspect
+Advisory verdicts:
+ BLOCKED_UNSAFE_CHANGE Unsafe evidence requires resolution and human review
+ INSUFFICIENT_EVIDENCE Missing or unverifiable evidence requires human review
+ VALIDATION_PASSED_REVIEW_REQUIRED Validation passed; commit approval is NOT_GRANTED
+ NO_CHANGES_TO_REVIEW No changes were detected
 `);
 }
 
@@ -33,6 +34,7 @@ function parseArgs(args: string[]): {
  scope?: string;
  json?: boolean;
  output?: string;
+ runValidation?: boolean;
  help?: boolean;
  command?: string;
 } {
@@ -59,6 +61,9 @@ function parseArgs(args: string[]): {
  case '--output':
  result.output = args[++i];
  break;
+ case '--run-validation':
+ result.runValidation = true;
+ break;
  case '--help':
  case '-h':
  result.help = true;
@@ -78,7 +83,7 @@ function printTerminalReport(result: Awaited<ReturnType<typeof review>>): void {
  const {
  projectPath, timestamp, verdict, checks, reportConsistency, changedFiles, risks,
  recommendedNextAction, suggestedCommitMessage, validation, scope,
- evidenceConfidence, blockers, warnings,
+ evidenceConfidence, blockers, warnings, changes, commitApproval,
  } = result;
 
  const boxWidth = 70;
@@ -89,7 +94,11 @@ function printTerminalReport(result: Awaited<ReturnType<typeof review>>): void {
  const cyan = (s: string) => `\x1b[36m${s}\x1b[0m`;
  const dim = (s: string) => `\x1b[2m${s}\x1b[0m`;
 
- const verdictColor = verdict === 'BLOCKED' ? red : verdict === 'SAFE_TO_COMMIT' ? green : verdict === 'NEEDS_REVIEW' ? yellow : cyan;
+ const verdictColor = verdict === 'BLOCKED_UNSAFE_CHANGE'
+ ? red
+ : verdict === 'INSUFFICIENT_EVIDENCE' || verdict === 'NO_CHANGES_TO_REVIEW'
+ ? yellow
+ : cyan;
 
  // -- HEADER --
  console.log(`\n${bold('\u250C' + '\u2500'.repeat(boxWidth) + '\u2510')}`);
@@ -126,6 +135,7 @@ function printTerminalReport(result: Awaited<ReturnType<typeof review>>): void {
  console.log(` ${yellow('No changed files detected')}`);
  } else {
  console.log(` ${changedFiles.length} file(s) changed:`);
+ console.log(` Staged: ${changes.staged.length}; unstaged: ${changes.unstaged.length}; untracked: ${changes.untracked.length}`);
  for (const f of changedFiles) {
  console.log(` \u2022 ${f}`);
  }
@@ -150,8 +160,8 @@ function printTerminalReport(result: Awaited<ReturnType<typeof review>>): void {
  // Command results table
  const maxCmdLen = Math.max(...validation.detected.map((c) => c.length), 10);
  for (const check of checks) {
- const statusColor = check.status === 'PASS' ? green : check.status === 'FAIL' ? red : check.status === 'MISSING' ? yellow : red;
- const statusIcon = check.status === 'PASS' ? '\u2713' : check.status === 'FAIL' ? '\u2717' : '\u003F';
+ const statusColor = check.status === 'PASS' ? green : check.status === 'INFO' ? cyan : check.status === 'FAIL' ? red : check.status === 'MISSING' ? yellow : red;
+ const statusIcon = check.status === 'PASS' ? '\u2713' : check.status === 'INFO' ? '\u2022' : check.status === 'FAIL' ? '\u2717' : '\u003F';
  console.log(` ${check.command.padEnd(maxCmdLen + 2)} ${statusColor(statusIcon + ' ' + check.status.padEnd(7))}`);
  if (!check.success && check.details) {
  const errPart = check.details.match(/error=([^;]+)/);
@@ -211,6 +221,7 @@ function printTerminalReport(result: Awaited<ReturnType<typeof review>>): void {
  console.log(dim(' (Copy the block below to share with ChatGPT, Operator, or review notes)'));
  console.log('');
  console.log(result.commitReadinessSummary.text);
+ console.log(` Commit approval: ${yellow(commitApproval)}`);
  console.log('');
 }
 
@@ -252,6 +263,7 @@ async function main(): Promise<void> {
  scope: parsed.scope,
  json: parsed.json,
  output: parsed.output,
+ runValidation: parsed.runValidation,
  });
 
  if (parsed.json) {
@@ -260,7 +272,11 @@ async function main(): Promise<void> {
  printTerminalReport(result);
  }
 
- process.exit(result.verdict === 'BLOCKED' ? 1 : 0);
+ process.exit(
+ result.verdict === 'BLOCKED_UNSAFE_CHANGE' || result.verdict === 'INSUFFICIENT_EVIDENCE'
+ ? 1
+ : 0
+ );
  } catch (err) {
  console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
  process.exit(1);
